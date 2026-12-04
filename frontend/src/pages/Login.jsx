@@ -16,12 +16,16 @@ import { supabase } from '../services/supabaseClient';
 export default function Login() {
     const navigate = useNavigate();
     const {
+        session,
+        isAuthenticated,
         displayName,
+        role,
         deviceFingerprint,
         tierPolicy,
         eventCode: currentEventCode,
         startGuestSession,
         joinEventCohort,
+        signOut,
     } = useApp();
 
     const [mode, setMode] = useState('guest'); // 'guest' | 'event' | 'account'
@@ -100,7 +104,7 @@ export default function Login() {
         setStatus(null);
         try {
             if (isSignUp) {
-                const { error } = await supabase.auth.signUp({
+                const { data, error } = await supabase.auth.signUp({
                     email,
                     password,
                     options: {
@@ -110,10 +114,18 @@ export default function Login() {
                     },
                 });
                 if (error) throw error;
-                setStatus({
-                    type: 'success',
-                    message: 'Account created. Check your email or proceed to the hangar.',
-                });
+                if (data?.session) {
+                    setStatus({
+                        type: 'success',
+                        message: 'Account created and signed in. Redirecting to 3D hangar...',
+                    });
+                    setTimeout(() => navigate('/explore'), 450);
+                } else {
+                    setStatus({
+                        type: 'success',
+                        message: 'Account created. Check your email to confirm your account before signing in.',
+                    });
+                }
             } else {
                 const { error } = await supabase.auth.signInWithPassword({
                     email,
@@ -130,6 +142,22 @@ export default function Login() {
             setStatus({
                 type: 'error',
                 message: err?.message || 'Authentication failed.',
+            });
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const handleSignOut = async () => {
+        setSubmitting(true);
+        setStatus(null);
+        try {
+            await signOut();
+            setEmail('');
+            setPassword('');
+            setStatus({
+                type: 'success',
+                message: 'Signed out successfully.',
             });
         } finally {
             setSubmitting(false);
@@ -340,7 +368,45 @@ export default function Login() {
                     )}
 
                     {/* Tab 3: Registered Account Sign-In / Sign-Up */}
-                    {mode === 'account' && (
+                    {mode === 'account' && isAuthenticated && (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                            <div
+                                className="vg-card-nested"
+                                style={{
+                                    padding: '14px',
+                                    background: 'var(--bg-canvas)',
+                                    display: 'flex',
+                                    flexDirection: 'column',
+                                    gap: '6px',
+                                    fontSize: '0.8125rem',
+                                }}
+                            >
+                                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                    <span style={{ color: 'var(--text-secondary)' }}>Signed in as</span>
+                                    <strong>{session?.email || displayName}</strong>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                    <span style={{ color: 'var(--text-secondary)' }}>Role</span>
+                                    <span className="vg-badge">{role}</span>
+                                </div>
+                                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                                    <span style={{ color: 'var(--text-secondary)' }}>Access tier</span>
+                                    <span className="vg-badge vg-badge-accent">{tierPolicy?.label}</span>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={handleSignOut}
+                                className="vg-btn vg-btn-secondary vg-btn-lg"
+                                style={{ width: '100%' }}
+                            >
+                                Sign out
+                            </button>
+                        </div>
+                    )}
+
+                    {mode === 'account' && !isAuthenticated && (
                         <form onSubmit={handleAccountSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                             {isSignUp && (
                                 <div>

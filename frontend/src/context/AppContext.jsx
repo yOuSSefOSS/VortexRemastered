@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { supabase, isSupabaseConfigured } from '../services/supabaseClient';
 import {
   getOrCreateDeviceFingerprint,
@@ -14,6 +14,58 @@ import {
 import { STANDARD_AIRFOILS } from '../domain/nacaGeometry';
 
 const AppContext = createContext(null);
+
+function buildDefaultGuestSession(deviceFingerprint) {
+  return {
+    id: `guest_${deviceFingerprint.slice(0, 12)}`,
+    display_name: 'Guest Student',
+    device_fingerprint: deviceFingerprint,
+    role: 'guest',
+    access_tier: 'guest_restricted',
+    audience_track: 'foundation',
+    event_code: null,
+    progress: {},
+    quiz_scores: {},
+    is_guest: true,
+    is_initialized: false,
+  };
+}
+
+function buildAuthenticatedSession(sbUser, profile, deviceFingerprint) {
+  const hasProfile = Boolean(profile);
+  const resolvedRole = hasProfile && profile.role ? profile.role : 'student';
+  const isProfileAdmin = resolvedRole === 'admin' || resolvedRole === 'superadmin';
+  const resolvedTier = hasProfile
+    ? profile.access_tier || (isProfileAdmin ? 'vip_full' : 'guest_restricted')
+    : 'guest_restricted';
+  const resolvedTrack =
+    hasProfile && profile.audience_track
+      ? profile.audience_track
+      : resolvedTier === 'guest_restricted'
+      ? 'foundation'
+      : 'engineering';
+
+  return {
+    id: sbUser.id,
+    email: sbUser.email || null,
+    display_name:
+      (hasProfile && profile.display_name) ||
+      sbUser.user_metadata?.full_name ||
+      sbUser.email?.split('@')[0] ||
+      'Student',
+    device_fingerprint: deviceFingerprint,
+    role: resolvedRole,
+    account_type: hasProfile ? profile.account_type || null : null,
+    access_tier: resolvedTier,
+    audience_track: resolvedTrack,
+    active_workspace_id: hasProfile ? profile.active_workspace_id || null : null,
+    event_code: hasProfile ? profile.event_code || null : null,
+    progress: {},
+    quiz_scores: {},
+    is_guest: false,
+    is_initialized: true,
+  };
+}
 
 export function AppProvider({ children }) {
   const deviceFingerprint = useMemo(() => getOrCreateDeviceFingerprint(), []);
@@ -38,24 +90,21 @@ export function AppProvider({ children }) {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   }, []);
 
+  // Verified Supabase authenticated user (non-anonymous); null for guests
+  const [authUser, setAuthUser] = useState(null);
+  const isAuthenticated = Boolean(authUser);
+  const isAuthenticatedRef = useRef(false);
+  const authUserRef = useRef(null);
+  const authSeqRef = useRef(0);
+
   // Session & Identity State (Supports Registered User, Device-Bound Guest, and Live Event Participant)
+  // Never trust role or tier from localStorage for logged-in users (is_guest === false).
   const [session, setSession] = useState(() => {
     const cached = loadStoredSession();
-    return (
-      cached || {
-        id: `guest_${deviceFingerprint.slice(0, 12)}`,
-        display_name: 'Guest Student',
-        device_fingerprint: deviceFingerprint,
-        role: 'guest',
-        access_tier: 'guest_restricted',
-        audience_track: 'foundation',
-        event_code: null,
-        progress: {},
-        quiz_scores: {},
-        is_guest: true,
-        is_initialized: false,
-      }
-    );
+    if (cached && cached.is_guest !== false) {
+      return cached;
+    }
+    return buildDefaultGuestSession(deviceFingerprint);
   });
 
   const [authLoading, setAuthLoading] = useState(true);
@@ -113,11 +162,15 @@ export function AppProvider({ children }) {
     [customAirfoils]
   );
 
-  // Sync session changes to localStorage
+  // Sync session changes to localStorage (guest sessions only; never persist logged-in role/tier)
   const updateSessionState = useCallback((nextSession) => {
     setSession((prev) => {
       const merged = { ...prev, ...nextSession, is_initialized: true };
-      saveStoredSession(merged);
+      if (merged.is_guest === false) {
+        saveStoredSession(null);
+      } else {
+        saveStoredSession(merged);
+      }
       if (merged.audience_track) {
         setAudienceTrackState(merged.audience_track);
       }
@@ -125,79 +178,207 @@ export function AppProvider({ children }) {
     });
   }, []);
 
-  // Initialize session on mount (check Supabase Auth or restore/register Device Guest session)
+  // Fetch authoritative profile for a verified Supabase user (missing profile -> guest_restricted)
+  const fetchAndApplyProfile = useCallback(
+    async (sbUser, expectedSeq = authSeqRef.current) => {
+      if (!isSupabaseConfigured || !sbUser?.id) return null;
+      try {
+        const { data: profile, error } = await supabase
+          .from('profiles')
+          .select(
+            'id, display_name, role, account_type, access_tier, audience_track, active_workspace_id, event_code'
+          )
+          .eq('id', sbUser.id)
+          .maybeSingle();
+
+        if (expectedSeq !== authSeqRef.current) return null;
+
+        const nextSession = buildAuthenticatedSession(
+          sbUser,
+          error ? null : profile,
+          deviceFingerprint
+        );
+        updateSessionState(nextSession);
+        return nextSession;
+      } catch (_) {
+        if (expectedSeq !== authSeqRef.current) return null;
+        const fallbackAuth = buildAuthenticatedSession(sbUser, null, deviceFingerprint);
+        updateSessionState(fallbackAuth);
+        return fallbackAuth;
+      }
+    },
+    [deviceFingerprint, updateSessionState]
+  );
+
+  // Initialize session on mount AND subscribe to supabase.auth.onAuthStateChange.
+  // Keeps authLoading = true until session is resolved AND (if logged in) profile is loaded.
   useEffect(() => {
     let mounted = true;
 
     async function bootstrapIdentity() {
+      const seq = ++authSeqRef.current;
       try {
         if (isSupabaseConfigured) {
           const { data } = await supabase.auth.getSession();
           const sbUser = data?.session?.user;
           if (sbUser && !sbUser.is_anonymous) {
-            const { data: profile } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', sbUser.id)
-              .maybeSingle();
-
+            isAuthenticatedRef.current = true;
+            authUserRef.current = sbUser;
             if (mounted) {
-              updateSessionState({
-                id: sbUser.id,
-                email: sbUser.email,
-                display_name:
-                  profile?.display_name || sbUser.email?.split('@')[0] || 'Cadet',
-                device_fingerprint: deviceFingerprint,
-                role: profile?.role || 'student',
-                access_tier: profile?.access_tier || 'pro_student',
-                audience_track: profile?.audience_track || 'engineering',
-                event_code: profile?.event_code || null,
-                is_guest: false,
-              });
-              setAuthLoading(false);
-              return;
+              setAuthUser(sbUser);
             }
+            await fetchAndApplyProfile(sbUser, seq);
+            if (mounted && seq === authSeqRef.current) {
+              setAuthLoading(false);
+            }
+            return;
           }
         }
 
-        // Check or register Device-Bound Guest Session with backend
+        // Not logged in -> restore or re-register Device-Bound Guest Session
+        isAuthenticatedRef.current = false;
+        authUserRef.current = null;
+        if (mounted) {
+          setAuthUser(null);
+        }
+
         const stored = loadStoredSession();
-        if (stored?.is_initialized) {
+        if (stored?.is_initialized && stored.is_guest !== false) {
           try {
             const { session: remoteSession } = await pollDeviceSessionStatus(
               window.location.pathname
             );
-            if (mounted && remoteSession) {
-              updateSessionState(remoteSession);
+            if (mounted && !isAuthenticatedRef.current && seq === authSeqRef.current && remoteSession) {
+              updateSessionState({ ...remoteSession, is_guest: true });
             }
           } catch (_) {
-            // Re-register cached session if backend restarted
+            // Re-register cached guest session if backend restarted
             const { session: reRegistered } = await registerGuestOrEventSession({
               displayName: stored.display_name,
               eventCode: stored.event_code,
               audienceTrack: stored.audience_track,
               currentRoute: window.location.pathname,
             }).catch(() => ({}));
-            if (mounted && reRegistered) {
-              updateSessionState(reRegistered);
+            if (mounted && !isAuthenticatedRef.current && seq === authSeqRef.current && reRegistered) {
+              updateSessionState({ ...reRegistered, is_guest: true });
             }
           }
         }
       } finally {
-        if (mounted) setAuthLoading(false);
+        if (mounted && seq === authSeqRef.current) {
+          setAuthLoading(false);
+        }
       }
     }
 
     bootstrapIdentity();
+
+    let authSubscription = null;
+    if (isSupabaseConfigured) {
+      const { data: listenerData } = supabase.auth.onAuthStateChange((event, sbSession) => {
+        if (!mounted) return;
+        // Initial session is resolved atomically by bootstrapIdentity() so authLoading
+        // never clears before the profile finishes loading.
+        if (event === 'INITIAL_SESSION') {
+          return;
+        }
+
+        const sbUser = sbSession?.user;
+        if (event === 'SIGNED_OUT' || !sbUser || sbUser.is_anonymous) {
+          authSeqRef.current += 1;
+          isAuthenticatedRef.current = false;
+          authUserRef.current = null;
+          setAuthUser(null);
+          saveStoredSession(null);
+          setSession(buildDefaultGuestSession(deviceFingerprint));
+          setAudienceTrackState('foundation');
+          setAuthLoading(false);
+          return;
+        }
+
+        const isNewLogin = !isAuthenticatedRef.current || authUserRef.current?.id !== sbUser.id;
+        const seq = ++authSeqRef.current;
+        isAuthenticatedRef.current = true;
+        authUserRef.current = sbUser;
+        setAuthUser(sbUser);
+
+        if (isNewLogin) {
+          setAuthLoading(true);
+        }
+
+        // Defer Supabase query outside the synchronous auth callback to avoid auth-lock deadlocks
+        setTimeout(async () => {
+          await fetchAndApplyProfile(sbUser, seq);
+          if (mounted && seq === authSeqRef.current) {
+            setAuthLoading(false);
+          }
+        }, 0);
+      });
+      authSubscription = listenerData?.subscription || null;
+    }
+
     return () => {
       mounted = false;
+      if (authSubscription) {
+        authSubscription.unsubscribe();
+      }
     };
-  }, [deviceFingerprint, updateSessionState]);
+  }, [deviceFingerprint, fetchAndApplyProfile, updateSessionState]);
 
-  // Real-Time Founder Override Listener (Supabase Realtime + lightweight 6s poll)
-  // Allows the Founder to upgrade any Guest or Student to VIP/Professor in real time without refresh
+  // Logged-in User Realtime Subscription on public.profiles (UPDATE filtered by user id)
+  // Refetches profile once upon reaching SUBSCRIBED (including after reconnects) and unsubscribes on logout.
+  const authUserId = authUser?.id || null;
   useEffect(() => {
+    if (!isSupabaseConfigured || !authUserId) {
+      return undefined;
+    }
+
+    let active = true;
+    const channel = supabase
+      .channel(`profile_updates_${authUserId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'profiles',
+          filter: `id=eq.${authUserId}`,
+        },
+        (payload) => {
+          if (!active || !isAuthenticatedRef.current) return;
+          const currentUser = authUserRef.current;
+          if (payload?.new && currentUser?.id === authUserId) {
+            updateSessionState(
+              buildAuthenticatedSession(currentUser, payload.new, deviceFingerprint)
+            );
+          }
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED' && active && isAuthenticatedRef.current) {
+          const currentUser = authUserRef.current;
+          if (currentUser?.id === authUserId) {
+            fetchAndApplyProfile(currentUser, authSeqRef.current);
+          }
+        }
+      });
+
+    return () => {
+      active = false;
+      supabase.removeChannel(channel);
+    };
+  }, [authUserId, deviceFingerprint, fetchAndApplyProfile, updateSessionState]);
+
+  // Guest-Only Real-Time Override Listener (Supabase Realtime + 6s poll)
+  // Never runs for logged-in users so guest polling/overrides cannot overwrite a logged-in user's role or tier.
+  useEffect(() => {
+    if (authLoading || isAuthenticated) {
+      return undefined;
+    }
+
+    let active = true;
     let channel = null;
+
     if (isSupabaseConfigured) {
       channel = supabase
         .channel(`device_override_${deviceFingerprint}`)
@@ -210,8 +391,9 @@ export function AppProvider({ children }) {
             filter: `device_fingerprint=eq.${deviceFingerprint}`,
           },
           (payload) => {
+            if (!active || isAuthenticatedRef.current) return;
             if (payload.new) {
-              updateSessionState(payload.new);
+              updateSessionState({ ...payload.new, is_guest: true });
             }
           }
         )
@@ -219,8 +401,10 @@ export function AppProvider({ children }) {
     }
 
     const interval = setInterval(async () => {
+      if (!active || isAuthenticatedRef.current) return;
       try {
         const { session: fresh } = await pollDeviceSessionStatus(window.location.pathname);
+        if (!active || isAuthenticatedRef.current) return;
         if (
           fresh &&
           (fresh.access_tier !== session.access_tier ||
@@ -228,22 +412,37 @@ export function AppProvider({ children }) {
             fresh.display_name !== session.display_name ||
             fresh.event_code !== session.event_code)
         ) {
-          updateSessionState(fresh);
+          updateSessionState({ ...fresh, is_guest: true });
         }
       } catch (_) {}
     }, 6000);
 
     return () => {
+      active = false;
       clearInterval(interval);
       if (channel && isSupabaseConfigured) {
         supabase.removeChannel(channel);
       }
     };
-  }, [deviceFingerprint, session.access_tier, session.role, session.display_name, session.event_code, updateSessionState]);
+  }, [
+    authLoading,
+    isAuthenticated,
+    deviceFingerprint,
+    session.access_tier,
+    session.role,
+    session.display_name,
+    session.event_code,
+    updateSessionState,
+  ]);
 
   // Start or update a Guest / Event Code session
   const enterAsGuestOrEvent = useCallback(
     async ({ displayName, eventCode = null, track = 'foundation' }) => {
+      // Never let guest/device session registration overwrite a logged-in user's role or tier
+      if (isAuthenticatedRef.current) {
+        return { session, cohort: null };
+      }
+
       const cleanName = String(displayName || 'Guest Student').trim() || 'Guest Student';
       const cleanCode = eventCode ? String(eventCode).trim().toUpperCase() : null;
 
@@ -254,13 +453,19 @@ export function AppProvider({ children }) {
           audienceTrack: track,
           currentRoute: window.location.pathname,
         });
-        updateSessionState(registered);
+        if (isAuthenticatedRef.current) {
+          return { session, cohort: null };
+        }
+        updateSessionState({ ...registered, is_guest: true });
         return { session: registered, cohort };
       } catch (err) {
         // Offline / local fallback if backend is not reachable:
         // never grant elevated access or roles for any code without server verification.
         if (cleanCode && err.status === 404) {
           throw err;
+        }
+        if (isAuthenticatedRef.current) {
+          return { session, cohort: null };
         }
         const fallbackSession = {
           id: `guest_${deviceFingerprint.slice(0, 12)}`,
@@ -278,7 +483,7 @@ export function AppProvider({ children }) {
         return { session: fallbackSession, cohort: null };
       }
     },
-    [deviceFingerprint, session.progress, session.quiz_scores, updateSessionState]
+    [deviceFingerprint, session, updateSessionState]
   );
 
   // Save module quiz completion & score
@@ -325,24 +530,18 @@ export function AppProvider({ children }) {
   );
 
   const signOut = useCallback(async () => {
+    authSeqRef.current += 1;
+    isAuthenticatedRef.current = false;
+    authUserRef.current = null;
+    setAuthUser(null);
     if (isSupabaseConfigured) {
       await supabase.auth.signOut().catch(() => {});
     }
-    const resetGuest = {
-      id: `guest_${deviceFingerprint.slice(0, 12)}`,
-      display_name: 'Guest Student',
-      device_fingerprint: deviceFingerprint,
-      role: 'guest',
-      access_tier: 'guest_restricted',
-      audience_track: 'foundation',
-      event_code: null,
-      progress: {},
-      quiz_scores: {},
-      is_guest: true,
-      is_initialized: false,
-    };
+    const resetGuest = buildDefaultGuestSession(deviceFingerprint);
     saveStoredSession(null);
     setSession(resetGuest);
+    setAudienceTrackState('foundation');
+    setAuthLoading(false);
   }, [deviceFingerprint]);
 
   const canAccessSubsystem = useCallback(
@@ -393,10 +592,15 @@ export function AppProvider({ children }) {
 
   const applyLocalFounderOverride = useCallback(
     (newTier, newRole = 'vip_professor') => {
+      // Device override must never overwrite a logged-in user's role or tier
+      if (isAuthenticatedRef.current) {
+        return;
+      }
       updateSessionState({
         access_tier: newTier,
         role: newRole,
         audience_track: newTier === 'guest_restricted' ? 'foundation' : 'engineering',
+        is_guest: true,
       });
     },
     [updateSessionState]
@@ -417,6 +621,8 @@ export function AppProvider({ children }) {
       theme,
       toggleTheme,
       session,
+      user: authUser,
+      isAuthenticated,
       displayName: session.display_name || 'Guest Student',
       accessTier: session.access_tier || 'guest_restricted',
       role: session.role || 'guest',
@@ -464,6 +670,8 @@ export function AppProvider({ children }) {
       theme,
       toggleTheme,
       session,
+      authUser,
+      isAuthenticated,
       authLoading,
       deviceFingerprint,
       capabilities,
