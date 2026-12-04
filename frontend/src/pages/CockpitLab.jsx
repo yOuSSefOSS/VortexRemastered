@@ -1506,7 +1506,7 @@ export default function CockpitLab() {
                                 </button>
                             </div>
                             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                {['VG-YOUTH', 'VG-UNI26', 'VG-VIP01'].map((code) => (
+                                {['VG-YOUTH', 'VG-UNI26'].map((code) => (
                                     <button
                                         key={code}
                                         type="button"

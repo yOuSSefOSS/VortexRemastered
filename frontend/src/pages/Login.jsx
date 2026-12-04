@@ -314,7 +314,6 @@ export default function Login() {
                                 {[
                                     { code: 'VG-YOUTH', label: 'Youth camp' },
                                     { code: 'VG-UNI26', label: 'University lab' },
-                                    { code: 'VG-VIP01', label: 'VIP / Faculty' },
                                 ].map((item) => (
                                     <button
                                         key={item.code}

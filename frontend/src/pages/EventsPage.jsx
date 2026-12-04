@@ -34,16 +34,6 @@ const DEFAULT_COHORTS = [
             'Full differential equations, Prandtl lifting-line induced drag, Korn-Lock transonic wave drag, longitudinal static margin, and NeuralFoil CFD wind tunnel.',
         modules: ['3D Hangar + Equations', 'NeuralFoil CFD Wind Tunnel', 'Static Margin & Gust Lab', 'Turbofan Thermodynamic Cycle', 'STL & PDF Telemetry Export'],
     },
-    {
-        code: 'VG-VIP01',
-        title: 'Faculty, Industry & VIP Evaluation Pass',
-        audience: 'Professors, Instructors & Invited Guests',
-        track: 'engineering',
-        tier: 'vip_full',
-        description:
-            'Unrestricted platform-wide access to all 3D hangar cutaways, both curriculum tracks, all three simulation cockpit stations, and CAD/PDF reporting.',
-        modules: ['Unrestricted 3D Hangar', 'All 3 Cockpit Stations', 'Foundation + Engineering Depth', 'Watertight STL Export', 'Full Engineering PDF Report'],
-    },
 ];
 
 export default function EventsPage() {

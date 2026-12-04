@@ -257,24 +257,19 @@ export function AppProvider({ children }) {
         updateSessionState(registered);
         return { session: registered, cohort };
       } catch (err) {
-        // Offline / local fallback if backend is not reachable
+        // Offline / local fallback if backend is not reachable:
+        // never grant elevated access or roles for any code without server verification.
         if (cleanCode && err.status === 404) {
           throw err;
         }
-        const fallbackTier =
-          cleanCode === 'VG-VIP01'
-            ? 'vip_full'
-            : cleanCode
-            ? 'event_cohort'
-            : 'guest_restricted';
         const fallbackSession = {
           id: `guest_${deviceFingerprint.slice(0, 12)}`,
           display_name: cleanName,
           device_fingerprint: deviceFingerprint,
-          role: cleanCode === 'VG-VIP01' ? 'vip_professor' : cleanCode ? 'event_participant' : 'guest',
-          access_tier: fallbackTier,
-          audience_track: track,
-          event_code: cleanCode,
+          role: 'guest',
+          access_tier: 'guest_restricted',
+          audience_track: 'foundation',
+          event_code: null,
           progress: session.progress || {},
           quiz_scores: session.quiz_scores || {},
           is_guest: true,

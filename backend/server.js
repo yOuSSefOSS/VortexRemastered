@@ -71,6 +71,38 @@ const sessionLimiter = rateLimit({
   message: { error: 'Too many session requests from this address.' },
 });
 
+const statusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many status requests. Please slow down.' },
+});
+
+const sessionStatusLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many session status requests from this address.' },
+});
+
+const eventsReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many event listing requests. Please slow down.' },
+});
+
+const adminReadLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many admin requests. Please slow down.' },
+});
+
 const mutationLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 40,
@@ -102,18 +134,6 @@ const eventCohorts = new Map([
       title: 'University Aerospace & Propulsion Workshop',
       audience_track: 'engineering',
       unlocked_tier: 'pro_student',
-      unlocked_modules: ['fuselage', 'wings', 'airfoil', 'tail', 'engines'],
-      active: true,
-      created_at: new Date().toISOString(),
-    },
-  ],
-  [
-    'VG-VIP01',
-    {
-      code: 'VG-VIP01',
-      title: 'Faculty & Visiting Professor Full Access',
-      audience_track: 'engineering',
-      unlocked_tier: 'vip_full',
       unlocked_modules: ['fuselage', 'wings', 'airfoil', 'tail', 'engines'],
       active: true,
       created_at: new Date().toISOString(),
@@ -241,48 +261,120 @@ function queryPythonDaemon(payload, timeoutMs = 10000) {
 }
 
 // ─── UNIFIED AUTH & DEVICE SESSION MIDDLEWARE ───────────────────────────────
+const ALLOWED_GUEST_ROLES = new Set(['guest', 'event_participant', 'vip_professor']);
+
+function hasValidAdminOverrideKey(req) {
+  const expected = process.env.ADMIN_OVERRIDE_KEY;
+  const provided = req.headers['x-admin-key'];
+  if (!expected || typeof provided !== 'string' || !provided) {
+    return false;
+  }
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
+}
+
+function sanitizePublicSession(session) {
+  if (!session || typeof session !== 'object') return session;
+  const { ip_hash, user_agent, ...safeSession } = session;
+  return safeSession;
+}
+
+function isAdminCaller(caller) {
+  if (!caller) return false;
+  if (caller.auth_source === 'admin_override_key') return true;
+  return (
+    caller.auth_source === 'supabase_jwt' &&
+    !caller.is_guest &&
+    (caller.role === 'admin' || caller.role === 'superadmin')
+  );
+}
+
+async function verifySupabaseBearerToken(token, deviceFingerprint = null) {
+  if (!token || token.startsWith('vg_guest_') || !supabase) {
+    return null;
+  }
+  const { data: authData, error } = await supabase.auth.getUser(token);
+  if (error || !authData?.user) {
+    return null;
+  }
+
+  const user = authData.user;
+  const { data: profile, error: profileError } = await supabase
+    .from('profiles')
+    .select('id, display_name, role, account_type, access_tier, active_workspace_id, event_code')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  const hasProfile = !profileError && Boolean(profile);
+  const resolvedRole = hasProfile && profile.role ? profile.role : 'student';
+  const isProfileAdmin = resolvedRole === 'admin' || resolvedRole === 'superadmin';
+  const resolvedTier = hasProfile
+    ? profile.access_tier || (isProfileAdmin ? 'vip_full' : 'guest_restricted')
+    : 'guest_restricted';
+
+  return {
+    id: user.id,
+    email: user.email,
+    display_name: (hasProfile && profile.display_name) || user.email?.split('@')[0] || 'Student',
+    role: resolvedRole,
+    account_type: hasProfile ? profile.account_type || null : null,
+    access_tier: resolvedTier,
+    workspace_id: hasProfile ? profile.active_workspace_id || null : null,
+    is_guest: Boolean(user.is_anonymous),
+    auth_source: 'supabase_jwt',
+    device_fingerprint: deviceFingerprint || null,
+  };
+}
+
 const resolveCallerMiddleware = async (req, res, next) => {
   const authHeader = req.headers.authorization;
   const deviceFingerprint = req.headers['x-device-fingerprint'] || req.body?.device_fingerprint;
 
-  // 1. Check Bearer JWT if provided
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-
-    if (supabase && token && !token.startsWith('vg_guest_')) {
-      const { data: authData, error } = await supabase.auth.getUser(token);
-      if (!error && authData?.user) {
-        const user = authData.user;
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('id, display_name, role, account_type, access_tier, active_workspace_id, event_code')
-          .eq('id', user.id)
-          .maybeSingle();
-
-        req.caller = {
-          id: user.id,
-          email: user.email,
-          display_name: profile?.display_name || user.email?.split('@')[0] || 'Student',
-          role: profile?.role || 'student',
-          access_tier: profile?.access_tier || (profile?.role === 'superadmin' || profile?.role === 'admin' ? 'vip_full' : 'pro_student'),
-          workspace_id: profile?.active_workspace_id || null,
-          is_guest: Boolean(user.is_anonymous),
-          device_fingerprint: deviceFingerprint || null,
-        };
-        return next();
-      }
+  // 1. If Authorization header is provided, strictly verify Bearer JWT (no guest fallback)
+  if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
+    if (!/^Bearer\s+/i.test(authHeader)) {
+      return res.status(401).json({ error: 'Invalid authorization header format.' });
     }
-  }
-
-  // 2. Check registered Device-Bound Guest Session
-  if (deviceFingerprint && deviceSessions.has(deviceFingerprint)) {
-    const guest = deviceSessions.get(deviceFingerprint);
-    guest.last_seen_at = new Date().toISOString();
-    req.caller = guest;
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const verifiedCaller = await verifySupabaseBearerToken(token, deviceFingerprint);
+    if (!verifiedCaller) {
+      return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    }
+    req.caller = verifiedCaller;
     return next();
   }
 
-  // 3. If Supabase has a persistent record for this device fingerprint, hydrate it
+  // 2. Allow server-to-server ADMIN_OVERRIDE_KEY when no Bearer header was provided
+  if (hasValidAdminOverrideKey(req)) {
+    req.caller = {
+      id: 'admin_override_key',
+      display_name: 'Admin Override',
+      role: 'superadmin',
+      access_tier: 'vip_full',
+      is_guest: false,
+      auth_source: 'admin_override_key',
+      device_fingerprint: deviceFingerprint || null,
+    };
+    return next();
+  }
+
+  // 3. Check registered Device-Bound Guest Session
+  if (deviceFingerprint && deviceSessions.has(deviceFingerprint)) {
+    const guest = deviceSessions.get(deviceFingerprint);
+    guest.last_seen_at = new Date().toISOString();
+    req.caller = {
+      ...guest,
+      is_guest: true,
+      auth_source: 'device_guest',
+    };
+    return next();
+  }
+
+  // 4. If Supabase has a persistent record for this device fingerprint, hydrate it
   if (deviceFingerprint && supabase) {
     const { data: dbGuest } = await supabase
       .from('device_guest_sessions')
@@ -291,8 +383,13 @@ const resolveCallerMiddleware = async (req, res, next) => {
       .maybeSingle();
 
     if (dbGuest) {
-      deviceSessions.set(deviceFingerprint, dbGuest);
-      req.caller = dbGuest;
+      const hydrated = {
+        ...dbGuest,
+        is_guest: true,
+        auth_source: 'device_guest',
+      };
+      deviceSessions.set(deviceFingerprint, hydrated);
+      req.caller = hydrated;
       return next();
     }
   }
@@ -303,24 +400,14 @@ const resolveCallerMiddleware = async (req, res, next) => {
 };
 
 const requireAdminMiddleware = (req, res, next) => {
-  const adminSecret = req.headers['x-admin-key'];
-  if (process.env.ADMIN_OVERRIDE_KEY && adminSecret === process.env.ADMIN_OVERRIDE_KEY) {
+  if (hasValidAdminOverrideKey(req) || isAdminCaller(req.caller)) {
     return next();
   }
-  if (
-    req.caller &&
-    (req.caller.role === 'admin' ||
-      req.caller.role === 'superadmin' ||
-      req.caller.role === 'instructor' ||
-      req.caller.access_tier === 'vip_full')
-  ) {
-    return next();
-  }
-  return res.status(403).json({ error: 'Administrator or instructor privileges required.' });
+  return res.status(403).json({ error: 'Administrator privileges required.' });
 };
 
 // ─── HEALTH & STATUS ────────────────────────────────────────────────────────
-app.get('/api/status', (req, res) => {
+app.get('/api/status', statusLimiter, (req, res) => {
   res.json({
     status: 'ok',
     solver_ready: Boolean(pythonProcess && !pythonProcess.killed),
@@ -350,25 +437,28 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
 
     const existing = deviceSessions.get(device_fingerprint);
     let resolvedTier = existing?.access_tier || 'guest_restricted';
-    let resolvedRole = existing?.role || 'guest';
+    let resolvedRole = ALLOWED_GUEST_ROLES.has(existing?.role) ? existing.role : 'guest';
     let resolvedTrack = audience_track || existing?.audience_track || 'foundation';
     let matchedCohort = null;
 
     if (cleanCode) {
       matchedCohort = eventCohorts.get(cleanCode) || null;
-      if (!matchedCohort && supabase) {
+      if (supabase) {
         const { data: dbCohort } = await supabase
           .from('event_cohorts')
           .select('*')
           .eq('code', cleanCode)
-          .eq('active', true)
           .maybeSingle();
         if (dbCohort) {
           matchedCohort = dbCohort;
-          eventCohorts.set(cleanCode, dbCohort);
+          if (dbCohort.active) {
+            eventCohorts.set(cleanCode, dbCohort);
+          } else {
+            eventCohorts.delete(cleanCode);
+          }
         }
       }
-      if (!matchedCohort) {
+      if (!matchedCohort || matchedCohort.active === false) {
         return res.status(404).json({ error: `Event code "${cleanCode}" was not found or is inactive.` });
       }
       resolvedTier = matchedCohort.unlocked_tier || 'event_cohort';
@@ -378,6 +468,11 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
       } else if (resolvedRole === 'guest') {
         resolvedRole = 'event_participant';
       }
+    }
+
+    // Never allow guest or event-code registration to grant an admin role
+    if (!ALLOWED_GUEST_ROLES.has(resolvedRole)) {
+      resolvedRole = 'guest';
     }
 
     const now = new Date().toISOString();
@@ -424,7 +519,7 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
     }
 
     return res.json({
-      session: sessionRecord,
+      session: sanitizePublicSession(sessionRecord),
       cohort: matchedCohort,
     });
   } catch (err) {
@@ -434,7 +529,7 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
 });
 
 // Poll or verify live session state (picks up Founder Admin overrides in real time)
-app.get('/api/session/status', async (req, res) => {
+app.get('/api/session/status', sessionStatusLimiter, async (req, res) => {
   const fp = req.headers['x-device-fingerprint'] || req.query.device_fingerprint;
   if (!fp) return res.status(400).json({ error: 'Missing device_fingerprint' });
 
@@ -459,7 +554,7 @@ app.get('/api/session/status', async (req, res) => {
   if (req.query.route) {
     session.current_route = String(req.query.route).slice(0, 80);
   }
-  return res.json({ session });
+  return res.json({ session: sanitizePublicSession(session) });
 });
 
 // Save progress / quiz score for Guest or Event participant
@@ -497,7 +592,7 @@ app.post('/api/session/progress', mutationLimiter, resolveCallerMiddleware, asyn
         })
         .eq('device_fingerprint', fp);
     }
-    return res.json({ session: record });
+    return res.json({ session: sanitizePublicSession(record) });
   }
 
   return res.json({ ok: true });
@@ -540,7 +635,7 @@ app.post('/api/analyze-batch', analysisLimiter, resolveCallerMiddleware, async (
 });
 
 // ─── FOUNDER / INSTRUCTOR LIVE OVERRIDE & EVENT HOSTING ENDPOINTS ───────────
-app.get('/api/admin/sessions', resolveCallerMiddleware, requireAdminMiddleware, async (req, res) => {
+app.get('/api/admin/sessions', adminReadLimiter, resolveCallerMiddleware, requireAdminMiddleware, async (req, res) => {
   const guests = Array.from(deviceSessions.values());
   let registeredProfiles = [];
 
@@ -584,17 +679,21 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
   const { device_fingerprint, user_id, access_tier, role, audience_track, display_name } = req.body || {};
 
   const validTiers = ['guest_restricted', 'event_cohort', 'pro_student', 'vip_full'];
-  const validRoles = ['guest', 'event_participant', 'student', 'vip_professor', 'instructor', 'admin'];
+  const validProfileRoles = ['guest', 'event_participant', 'student', 'vip_professor', 'instructor', 'admin', 'superadmin'];
+  const validGuestRoles = ['guest', 'event_participant', 'student', 'vip_professor', 'instructor'];
 
   if (access_tier && !validTiers.includes(access_tier)) {
     return res.status(400).json({ error: `Invalid access_tier. Must be one of: ${validTiers.join(', ')}` });
   }
-  if (role && !validRoles.includes(role)) {
-    return res.status(400).json({ error: `Invalid role. Must be one of: ${validRoles.join(', ')}` });
+  if (role && !validProfileRoles.includes(role)) {
+    return res.status(400).json({ error: `Invalid role. Must be one of: ${validProfileRoles.join(', ')}` });
   }
 
   // 1. Override a Device-Bound Guest Session (instant unlock without registration)
   if (device_fingerprint) {
+    if (role && !validGuestRoles.includes(role)) {
+      return res.status(400).json({ error: 'Admin roles can only be assigned to registered user profiles.' });
+    }
     const current = deviceSessions.get(device_fingerprint) || {
       id: `guest_${device_fingerprint.slice(0, 12)}`,
       device_fingerprint,
@@ -652,24 +751,57 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
   return res.status(400).json({ error: 'Provide either device_fingerprint or user_id.' });
 });
 
-app.get('/api/events', (req, res) => {
-  const list = Array.from(eventCohorts.values()).map((ev) => {
-    const participants = Array.from(deviceSessions.values()).filter(
-      (s) => s.event_code === ev.code
-    );
-    return {
-      ...ev,
-      participant_count: participants.length,
-      participants: participants.map((p) => ({
-        display_name: p.display_name,
-        device_fingerprint: p.device_fingerprint.slice(0, 10),
-        access_tier: p.access_tier,
-        quiz_scores: p.quiz_scores || {},
-        last_seen_at: p.last_seen_at,
-      })),
-    };
-  });
-  res.json({ events: list });
+app.get('/api/events', eventsReadLimiter, async (req, res) => {
+  const authHeader = req.headers.authorization;
+  let verifiedCaller = null;
+
+  if (typeof authHeader === 'string' && authHeader.trim().length > 0) {
+    if (!/^Bearer\s+/i.test(authHeader)) {
+      return res.status(401).json({ error: 'Invalid authorization header format.' });
+    }
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    verifiedCaller = await verifySupabaseBearerToken(token);
+    if (!verifiedCaller) {
+      return res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    }
+  }
+
+  const callerIsAdmin = hasValidAdminOverrideKey(req) || isAdminCaller(verifiedCaller);
+
+  const list = Array.from(eventCohorts.values())
+    .filter((ev) => callerIsAdmin || ev.active !== false)
+    .map((ev) => {
+      const publicCohort = {
+        code: ev.code,
+        title: ev.title,
+        audience_track: ev.audience_track,
+        unlocked_tier: ev.unlocked_tier,
+        unlocked_modules: ev.unlocked_modules,
+        active: ev.active,
+        created_at: ev.created_at,
+      };
+
+      if (!callerIsAdmin) {
+        return publicCohort;
+      }
+
+      const participants = Array.from(deviceSessions.values()).filter(
+        (s) => s.event_code === ev.code
+      );
+      return {
+        ...publicCohort,
+        participant_count: participants.length,
+        participants: participants.map((p) => ({
+          display_name: p.display_name,
+          device_fingerprint: p.device_fingerprint.slice(0, 10),
+          access_tier: p.access_tier,
+          quiz_scores: p.quiz_scores || {},
+          last_seen_at: p.last_seen_at,
+        })),
+      };
+    });
+
+  return res.json({ events: list });
 });
 
 app.post('/api/events', mutationLimiter, resolveCallerMiddleware, requireAdminMiddleware, async (req, res) => {
