@@ -23,16 +23,19 @@ import { TIER_DEFINITIONS, ROLE_DEFINITIONS } from '../domain/accessControl';
 
 export default function Admin() {
     const {
+        session,
         deviceFingerprint,
         displayName,
         accessTier,
         role,
         eventCode,
         progress,
-        applyLocalFounderOverride,
     } = useApp();
 
     const [sessions, setSessions] = useState([]);
+    const [registeredProfiles, setRegisteredProfiles] = useState([]);
+    const [profileDrafts, setProfileDrafts] = useState({});
+    const [savingProfileId, setSavingProfileId] = useState(null);
     const [events, setEvents] = useState([]);
     const [loading, setLoading] = useState(false);
     const [statusBanner, setStatusBanner] = useState(null);
@@ -56,10 +59,37 @@ export default function Admin() {
                 fetchEventCohorts(),
             ]);
 
+            if (sessRes.status === 'rejected') {
+                const err = sessRes.reason;
+                setRegisteredProfiles([]);
+                setProfileDrafts({});
+                setStatusBanner({
+                    type: 'error',
+                    text: err?.status
+                        ? `Failed to load admin console (${err.status}): ${err.message}`
+                        : err?.message || 'Unable to load admin sessions.',
+                });
+            }
+
             const rawList =
                 sessRes.status === 'fulfilled'
                     ? sessRes.value?.sessions || sessRes.value?.guest_sessions || []
                     : [];
+
+            if (sessRes.status === 'fulfilled') {
+                const profilesList = Array.isArray(sessRes.value?.registered_profiles)
+                    ? sessRes.value.registered_profiles
+                    : [];
+                setRegisteredProfiles(profilesList);
+                const nextDrafts = {};
+                profilesList.forEach((p) => {
+                    nextDrafts[p.id] = {
+                        accessTier: p.access_tier || 'guest_restricted',
+                        role: p.role || 'student',
+                    };
+                });
+                setProfileDrafts(nextDrafts);
+            }
 
             const serverSessions = Array.isArray(rawList)
                 ? rawList.map((s) => ({
@@ -106,15 +136,18 @@ export default function Admin() {
     }, [loadConsoleData]);
 
     const handleInstantOverride = async (targetFp, newTier, newRole = 'student') => {
+        const existingDevice = sessions.find((s) => s.deviceFingerprint === targetFp);
+        if (existingDevice && existingDevice.role !== newRole) {
+            const confirmed = window.confirm(
+                `Change role for device ${targetFp} from "${existingDevice.role}" to "${newRole}"?`
+            );
+            if (!confirmed) return;
+        }
+
         setStatusBanner({
             type: 'info',
             text: `Applying ${newTier} (${newRole}) to device ${targetFp}...`,
         });
-
-        // If overriding the current device, update local context immediately
-        if (targetFp === deviceFingerprint) {
-            applyLocalFounderOverride(newTier, newRole);
-        }
 
         try {
             await overrideUserAccess({
@@ -122,22 +155,110 @@ export default function Admin() {
                 accessTier: newTier,
                 role: newRole,
             });
-        } catch {
-            // Even if backend daemon is offline in static preview, local override succeeds
+
+            setSessions((prev) =>
+                prev.map((s) =>
+                    s.deviceFingerprint === targetFp
+                        ? { ...s, accessTier: newTier, role: newRole, updatedAt: new Date().toISOString() }
+                        : s
+                )
+            );
+
+            setStatusBanner({
+                type: 'success',
+                text: `Upgraded ${targetFp} to ${TIER_DEFINITIONS[newTier]?.label || newTier} (${ROLE_DEFINITIONS[newRole]?.label || newRole}).`,
+            });
+        } catch (err) {
+            setStatusBanner({
+                type: 'error',
+                text: err?.status
+                    ? `Override failed (${err.status}): ${err.message}`
+                    : err?.message || 'Unable to override device access.',
+            });
+        }
+    };
+
+    const handleProfileDraftChange = (profileId, field, value) => {
+        setProfileDrafts((prev) => ({
+            ...prev,
+            [profileId]: {
+                ...(prev[profileId] || {}),
+                [field]: value,
+            },
+        }));
+    };
+
+    const handleProfileOverride = async (profile) => {
+        const isSelf = Boolean(session?.id && profile.id === session.id);
+        const currentTier = profile.access_tier || 'guest_restricted';
+        const currentRole = profile.role || 'student';
+        const draft = profileDrafts[profile.id] || {
+            accessTier: currentTier,
+            role: currentRole,
+        };
+        const nextTier = draft.accessTier || currentTier;
+        const nextRole = isSelf ? currentRole : draft.role || currentRole;
+
+        if (!isSelf && nextRole !== currentRole) {
+            const label = profile.display_name || profile.id;
+            const confirmed = window.confirm(
+                `Change role for ${label} from "${currentRole}" to "${nextRole}"?`
+            );
+            if (!confirmed) return;
         }
 
-        setSessions((prev) =>
-            prev.map((s) =>
-                s.deviceFingerprint === targetFp
-                    ? { ...s, accessTier: newTier, role: newRole, updatedAt: new Date().toISOString() }
-                    : s
-            )
-        );
-
+        setSavingProfileId(profile.id);
         setStatusBanner({
-            type: 'success',
-            text: `Upgraded ${targetFp} to ${TIER_DEFINITIONS[newTier]?.label || newTier} (${ROLE_DEFINITIONS[newRole]?.label || newRole}).`,
+            type: 'info',
+            text: `Updating ${profile.display_name || profile.id}...`,
         });
+
+        try {
+            const res = await overrideUserAccess({
+                userId: profile.id,
+                accessTier: nextTier,
+                role: nextRole,
+            });
+
+            const updated = res?.updated_profile;
+            const resolvedTier = updated?.access_tier || nextTier;
+            const resolvedRole = updated?.role || nextRole;
+
+            setRegisteredProfiles((prev) =>
+                prev.map((p) =>
+                    p.id === profile.id
+                        ? {
+                              ...p,
+                              ...(updated || {}),
+                              access_tier: resolvedTier,
+                              role: resolvedRole,
+                          }
+                        : p
+                )
+            );
+
+            setProfileDrafts((prev) => ({
+                ...prev,
+                [profile.id]: {
+                    accessTier: resolvedTier,
+                    role: resolvedRole,
+                },
+            }));
+
+            setStatusBanner({
+                type: 'success',
+                text: `Updated ${profile.display_name || profile.id} to ${TIER_DEFINITIONS[resolvedTier]?.label || resolvedTier} (${ROLE_DEFINITIONS[resolvedRole]?.label || resolvedRole}).`,
+            });
+        } catch (err) {
+            setStatusBanner({
+                type: 'error',
+                text: err?.status
+                    ? `Update failed (${err.status}): ${err.message}`
+                    : err?.message || 'Unable to update user profile.',
+            });
+        } finally {
+            setSavingProfileId(null);
+        }
     };
 
     const handleManualDeviceOverride = async (e) => {
@@ -231,7 +352,21 @@ export default function Admin() {
                         className="vg-card"
                         style={{
                             padding: '12px 16px',
-                            borderLeft: '3px solid var(--accent-primary)',
+                            borderLeft: `3px solid ${
+                                statusBanner.type === 'error'
+                                    ? 'var(--status-danger)'
+                                    : statusBanner.type === 'success'
+                                    ? 'var(--status-success)'
+                                    : 'var(--accent-primary)'
+                            }`,
+                            background:
+                                statusBanner.type === 'error'
+                                    ? 'var(--status-danger-subtle)'
+                                    : undefined,
+                            color:
+                                statusBanner.type === 'error'
+                                    ? 'var(--status-danger)'
+                                    : undefined,
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'space-between',
@@ -332,7 +467,6 @@ export default function Admin() {
                                         <option value="instructor">Event Instructor</option>
                                         <option value="student">Cadet</option>
                                         <option value="guest">Guest</option>
-                                        <option value="admin">Founder / Admin</option>
                                     </select>
                                 </div>
                             </div>
@@ -443,6 +577,183 @@ export default function Admin() {
                             </button>
                         </form>
                     </div>
+                </div>
+
+                {/* Registered Supabase Users Table */}
+                <div className="vg-card" style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
+                        <div>
+                            <h2 style={{ fontSize: '1.125rem', fontWeight: 600, margin: 0 }}>
+                                Registered users ({registeredProfiles.length})
+                            </h2>
+                            <p style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
+                                Manage Supabase account access tiers and platform roles; changes push live via Realtime
+                            </p>
+                        </div>
+                    </div>
+
+                    {registeredProfiles.length === 0 ? (
+                        <div style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', padding: '8px 0' }}>
+                            No registered user profiles loaded.
+                        </div>
+                    ) : (
+                        <div style={{ overflowX: 'auto' }}>
+                            <table
+                                style={{
+                                    width: '100%',
+                                    borderCollapse: 'collapse',
+                                    fontSize: '0.8125rem',
+                                    textAlign: 'left',
+                                }}
+                            >
+                                <thead>
+                                    <tr style={{ borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-secondary)' }}>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600 }}>User</th>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600 }}>User ID</th>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600 }}>Current tier & role</th>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600 }}>Access tier</th>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600 }}>Role</th>
+                                        <th style={{ padding: '10px 12px', fontWeight: 600, textAlign: 'right' }}>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {registeredProfiles.map((profile) => {
+                                        const isSelf = Boolean(session?.id && profile.id === session.id);
+                                        const currentTier = profile.access_tier || 'guest_restricted';
+                                        const currentRole = profile.role || 'student';
+                                        const draft = profileDrafts[profile.id] || {
+                                            accessTier: currentTier,
+                                            role: currentRole,
+                                        };
+                                        const tierDef =
+                                            TIER_DEFINITIONS[currentTier] ||
+                                            TIER_DEFINITIONS.guest_restricted;
+                                        const roleDef =
+                                            ROLE_DEFINITIONS[currentRole] || { label: currentRole };
+                                        const isSaving = savingProfileId === profile.id;
+                                        const hasChanges =
+                                            draft.accessTier !== currentTier ||
+                                            (!isSelf && draft.role !== currentRole);
+
+                                        return (
+                                            <tr
+                                                key={profile.id}
+                                                style={{
+                                                    borderBottom: '1px solid var(--border-subtle)',
+                                                    background: isSelf ? 'var(--accent-subtle)' : 'transparent',
+                                                }}
+                                            >
+                                                <td style={{ padding: '12px' }}>
+                                                    <div style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                                                        {profile.display_name || 'Unnamed user'}
+                                                        {isSelf && (
+                                                            <span
+                                                                className="vg-badge vg-badge-accent"
+                                                                style={{ marginLeft: '8px' }}
+                                                            >
+                                                                You
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    {profile.event_code && (
+                                                        <span className="vg-badge" style={{ marginTop: '4px' }}>
+                                                            {profile.event_code}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td style={{ padding: '12px' }}>
+                                                    <code
+                                                        title={profile.id}
+                                                        style={{
+                                                            fontFamily: 'var(--font-mono)',
+                                                            fontSize: '0.75rem',
+                                                            color: 'var(--text-secondary)',
+                                                        }}
+                                                    >
+                                                        {String(profile.id).slice(0, 8)}...
+                                                    </code>
+                                                </td>
+                                                <td style={{ padding: '12px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                        <span
+                                                            className={`vg-badge ${
+                                                                currentTier === 'vip_full'
+                                                                    ? 'vg-badge-success'
+                                                                    : currentTier === 'guest_restricted'
+                                                                    ? 'vg-badge-warning'
+                                                                    : 'vg-badge-accent'
+                                                            }`}
+                                                        >
+                                                            {tierDef.label}
+                                                        </span>
+                                                        <span className="vg-badge">{roleDef.label}</span>
+                                                    </div>
+                                                </td>
+                                                <td style={{ padding: '12px' }}>
+                                                    <select
+                                                        aria-label={`Access tier for ${profile.display_name || profile.id}`}
+                                                        className="vg-input"
+                                                        value={draft.accessTier}
+                                                        disabled={isSaving}
+                                                        onChange={(e) =>
+                                                            handleProfileDraftChange(
+                                                                profile.id,
+                                                                'accessTier',
+                                                                e.target.value
+                                                            )
+                                                        }
+                                                        style={{ minWidth: '150px', fontSize: '0.75rem', padding: '6px 8px' }}
+                                                    >
+                                                        <option value="guest_restricted">Guest preview</option>
+                                                        <option value="event_cohort">Event cohort</option>
+                                                        <option value="pro_student">Course cadet</option>
+                                                        <option value="vip_full">VIP / Faculty</option>
+                                                    </select>
+                                                </td>
+                                                <td style={{ padding: '12px' }}>
+                                                    <select
+                                                        aria-label={`Role for ${profile.display_name || profile.id}`}
+                                                        className="vg-input"
+                                                        value={isSelf ? currentRole : draft.role}
+                                                        disabled={isSelf || isSaving}
+                                                        title={
+                                                            isSelf
+                                                                ? 'You cannot change your own role'
+                                                                : undefined
+                                                        }
+                                                        onChange={(e) =>
+                                                            handleProfileDraftChange(
+                                                                profile.id,
+                                                                'role',
+                                                                e.target.value
+                                                            )
+                                                        }
+                                                        style={{ minWidth: '140px', fontSize: '0.75rem', padding: '6px 8px' }}
+                                                    >
+                                                        <option value="student">Cadet</option>
+                                                        <option value="vip_professor">Faculty / VIP</option>
+                                                        <option value="instructor">Event instructor</option>
+                                                        <option value="admin">Admin</option>
+                                                        <option value="superadmin">Superadmin</option>
+                                                    </select>
+                                                </td>
+                                                <td style={{ padding: '12px', textAlign: 'right' }}>
+                                                    <button
+                                                        type="button"
+                                                        disabled={isSaving || !hasChanges}
+                                                        onClick={() => handleProfileOverride(profile)}
+                                                        className="vg-btn vg-btn-primary vg-btn-sm"
+                                                    >
+                                                        {isSaving ? 'Saving...' : 'Apply'}
+                                                    </button>
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
                 </div>
 
                 {/* Live Guest & Device Sessions Table */}
