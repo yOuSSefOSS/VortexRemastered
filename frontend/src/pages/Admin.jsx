@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
     Shield,
     Users,
@@ -39,6 +39,8 @@ export default function Admin() {
     const [events, setEvents] = useState([]);
     const [loading, setLoading] = useState(false);
     const [statusBanner, setStatusBanner] = useState(null);
+    const statusBannerRef = useRef(null);
+    const isSuperadmin = role === 'superadmin';
 
     // Direct Device ID override input
     const [targetDeviceInput, setTargetDeviceInput] = useState(deviceFingerprint || '');
@@ -134,6 +136,12 @@ export default function Admin() {
     useEffect(() => {
         loadConsoleData();
     }, [loadConsoleData]);
+
+    useEffect(() => {
+        if (statusBanner?.type === 'error') {
+            statusBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }, [statusBanner]);
 
     const handleInstantOverride = async (targetFp, newTier, newRole = 'student') => {
         const existingDevice = sessions.find((s) => s.deviceFingerprint === targetFp);
@@ -247,9 +255,16 @@ export default function Admin() {
 
             setStatusBanner({
                 type: 'success',
-                text: `Updated ${profile.display_name || profile.id} to ${TIER_DEFINITIONS[resolvedTier]?.label || resolvedTier} (${ROLE_DEFINITIONS[resolvedRole]?.label || resolvedRole}).`,
+                text: `Updated ${updated?.display_name || profile.display_name || profile.id} to ${TIER_DEFINITIONS[resolvedTier]?.label || resolvedTier} (${ROLE_DEFINITIONS[resolvedRole]?.label || resolvedRole}).`,
             });
         } catch (err) {
+            setProfileDrafts((prev) => ({
+                ...prev,
+                [profile.id]: {
+                    accessTier: currentTier,
+                    role: currentRole,
+                },
+            }));
             setStatusBanner({
                 type: 'error',
                 text: err?.status
@@ -349,6 +364,7 @@ export default function Admin() {
 
                 {statusBanner && (
                     <div
+                        ref={statusBannerRef}
                         className="vg-card"
                         style={{
                             padding: '12px 16px',
@@ -631,6 +647,12 @@ export default function Admin() {
                                         const roleDef =
                                             ROLE_DEFINITIONS[currentRole] || { label: currentRole };
                                         const isSaving = savingProfileId === profile.id;
+                                        const isTargetAdmin =
+                                            currentRole === 'admin' || currentRole === 'superadmin';
+                                        const isRowLockedForNonSuperadmin =
+                                            !isSuperadmin && isTargetAdmin;
+                                        const adminLockTooltip =
+                                            'Only a superadmin can modify admin accounts';
                                         const hasChanges =
                                             draft.accessTier !== currentTier ||
                                             (!isSelf && draft.role !== currentRole);
@@ -694,7 +716,12 @@ export default function Admin() {
                                                         aria-label={`Access tier for ${profile.display_name || profile.id}`}
                                                         className="vg-input"
                                                         value={draft.accessTier}
-                                                        disabled={isSaving}
+                                                        disabled={isSaving || isRowLockedForNonSuperadmin}
+                                                        title={
+                                                            isRowLockedForNonSuperadmin
+                                                                ? adminLockTooltip
+                                                                : undefined
+                                                        }
                                                         onChange={(e) =>
                                                             handleProfileDraftChange(
                                                                 profile.id,
@@ -715,9 +742,11 @@ export default function Admin() {
                                                         aria-label={`Role for ${profile.display_name || profile.id}`}
                                                         className="vg-input"
                                                         value={isSelf ? currentRole : draft.role}
-                                                        disabled={isSelf || isSaving}
+                                                        disabled={isSelf || isSaving || isRowLockedForNonSuperadmin}
                                                         title={
-                                                            isSelf
+                                                            isRowLockedForNonSuperadmin
+                                                                ? adminLockTooltip
+                                                                : isSelf
                                                                 ? 'You cannot change your own role'
                                                                 : undefined
                                                         }
@@ -733,14 +762,27 @@ export default function Admin() {
                                                         <option value="student">Cadet</option>
                                                         <option value="vip_professor">Faculty / VIP</option>
                                                         <option value="instructor">Event instructor</option>
-                                                        <option value="admin">Admin</option>
-                                                        <option value="superadmin">Superadmin</option>
+                                                        <option value="admin" disabled={!isSuperadmin}>
+                                                            Admin
+                                                        </option>
+                                                        <option value="superadmin" disabled={!isSuperadmin}>
+                                                            Superadmin
+                                                        </option>
                                                     </select>
                                                 </td>
                                                 <td style={{ padding: '12px', textAlign: 'right' }}>
                                                     <button
                                                         type="button"
-                                                        disabled={isSaving || !hasChanges}
+                                                        disabled={
+                                                            isSaving ||
+                                                            !hasChanges ||
+                                                            isRowLockedForNonSuperadmin
+                                                        }
+                                                        title={
+                                                            isRowLockedForNonSuperadmin
+                                                                ? adminLockTooltip
+                                                                : undefined
+                                                        }
                                                         onClick={() => handleProfileOverride(profile)}
                                                         className="vg-btn vg-btn-primary vg-btn-sm"
                                                     >
