@@ -17,6 +17,37 @@ const WebSocket = require('ws');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const isProduction = process.env.NODE_ENV === 'production';
+
+// ─── SECURITY & PROXY CONFIGURATION ─────────────────────────────────────────
+const DEFAULT_IP_HASH_SALT = 'vortex-gen-salt';
+const rawIpHashSalt = (process.env.IP_HASH_SALT || '').trim();
+if (
+  isProduction &&
+  (!rawIpHashSalt ||
+    rawIpHashSalt === DEFAULT_IP_HASH_SALT ||
+    rawIpHashSalt.includes('replace_with') ||
+    rawIpHashSalt.includes('placeholder') ||
+    rawIpHashSalt.includes('your_'))
+) {
+  throw new Error(
+    '[Vortex-Gen Backend] FATAL: IP_HASH_SALT must be set to a non-default secret in production.'
+  );
+}
+const IP_HASH_SALT = rawIpHashSalt || DEFAULT_IP_HASH_SALT;
+
+function parseTrustProxy(rawValue) {
+  if (rawValue === undefined || rawValue === null) return false;
+  const normalized = String(rawValue).trim();
+  if (!normalized) return false;
+  const lower = normalized.toLowerCase();
+  if (lower === 'false' || lower === '0' || lower === 'off') return false;
+  if (lower === 'true') return true;
+  if (/^\d+$/.test(normalized)) return Number(normalized);
+  return normalized;
+}
+
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 // ─── SUPABASE SERVICE CLIENT ────────────────────────────────────────────────
 const supabaseUrl = process.env.SUPABASE_URL || '';
@@ -36,30 +67,75 @@ const supabase = isSupabaseConfigured
   : null;
 
 // ─── CORS & PAYLOAD LIMITS ──────────────────────────────────────────────────
-const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(',').map((o) => o.trim())
-  : ['http://localhost:5173', 'http://localhost:4173', 'http://127.0.0.1:5173'];
+const DEV_LOCALHOST_ORIGINS = [
+  'http://localhost:5173',
+  'http://localhost:4173',
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:4173',
+];
+
+const rawAllowedOrigins = (process.env.ALLOWED_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+if (rawAllowedOrigins.includes('*')) {
+  console.warn(
+    '[Vortex-Gen Backend] WARNING: Wildcard "*" in ALLOWED_ORIGINS is ignored when credentials are enabled.'
+  );
+}
+
+const configuredOrigins = rawAllowedOrigins.filter((o) => o !== '*');
+const allowedOriginSet = new Set(
+  isProduction ? configuredOrigins : [...configuredOrigins, ...DEV_LOCALHOST_ORIGINS]
+);
+
+if (isProduction && allowedOriginSet.size === 0) {
+  console.warn(
+    '[Vortex-Gen Backend] WARNING: ALLOWED_ORIGINS is empty in production; all cross-origin requests will be refused.'
+  );
+}
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin) || process.env.NODE_ENV !== 'production') {
+      if (!origin) {
         return callback(null, true);
       }
-      return callback(new Error('Origin not allowed by CORS policy'));
+      const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+      if (allowedOriginSet.has(normalizedOrigin)) {
+        return callback(null, true);
+      }
+      const err = new Error('Origin not allowed by CORS policy.');
+      err.statusCode = 403;
+      err.isCorsError = true;
+      return callback(err);
     },
     credentials: true,
   })
 );
 
+app.use((err, req, res, next) => {
+  if (err && err.isCorsError) {
+    return res.status(403).json({ error: err.message });
+  }
+  return next(err);
+});
+
 app.use(express.json({ limit: '256kb' }));
 
 // ─── RATE LIMITERS ──────────────────────────────────────────────────────────
+const rateLimitValidate = {
+  xForwardedForHeader: false,
+  forwardedHeader: false,
+};
+
 const analysisLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 90,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Rate limit exceeded for aerodynamic solver. Please wait a moment.' },
 });
 
@@ -68,6 +144,7 @@ const sessionLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many session requests from this address.' },
 });
 
@@ -76,6 +153,7 @@ const statusLimiter = rateLimit({
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many status requests. Please slow down.' },
 });
 
@@ -84,6 +162,7 @@ const sessionStatusLimiter = rateLimit({
   max: 600,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many session status requests from this address.' },
 });
 
@@ -92,6 +171,7 @@ const eventsReadLimiter = rateLimit({
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many event listing requests. Please slow down.' },
 });
 
@@ -100,6 +180,7 @@ const adminReadLimiter = rateLimit({
   max: 30,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many admin requests. Please slow down.' },
 });
 
@@ -108,12 +189,30 @@ const mutationLimiter = rateLimit({
   max: 40,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: rateLimitValidate,
   message: { error: 'Too many write requests. Please slow down.' },
 });
 
 // ─── IN-MEMORY DEVICE & EVENT REGISTRY (FAST CACHE + LOCAL FALLBACK) ────────
 // Synced with Supabase tables `device_guest_sessions` and `event_cohorts` when configured.
+const parsedMaxDeviceSessions = Number.parseInt(process.env.MAX_DEVICE_SESSIONS || '5000', 10);
+const MAX_DEVICE_SESSIONS =
+  Number.isFinite(parsedMaxDeviceSessions) && parsedMaxDeviceSessions > 0
+    ? parsedMaxDeviceSessions
+    : 5000;
 const deviceSessions = new Map();
+
+function setDeviceSession(fingerprint, record) {
+  if (!fingerprint) return;
+  if (deviceSessions.has(fingerprint)) {
+    deviceSessions.delete(fingerprint);
+  }
+  deviceSessions.set(fingerprint, record);
+  while (deviceSessions.size > MAX_DEVICE_SESSIONS) {
+    const oldestKey = deviceSessions.keys().next().value;
+    deviceSessions.delete(oldestKey);
+  }
+}
 const eventCohorts = new Map([
   [
     'VG-YOUTH',
@@ -142,11 +241,8 @@ const eventCohorts = new Map([
 ]);
 
 function hashIpAddress(req) {
-  const rawIp =
-    req.headers['x-forwarded-for']?.split(',')[0]?.trim() ||
-    req.socket?.remoteAddress ||
-    '0.0.0.0';
-  return crypto.createHash('sha256').update(rawIp + (process.env.IP_HASH_SALT || 'vortex-gen-salt')).digest('hex').slice(0, 16);
+  const rawIp = req.ip || req.socket?.remoteAddress || '0.0.0.0';
+  return crypto.createHash('sha256').update(rawIp + IP_HASH_SALT).digest('hex').slice(0, 16);
 }
 
 // ─── PYTHON NEURALFOIL DAEMON WITH CORRELATION-ID IPC MAP ───────────────────
@@ -366,6 +462,7 @@ const resolveCallerMiddleware = async (req, res, next) => {
   if (deviceFingerprint && deviceSessions.has(deviceFingerprint)) {
     const guest = deviceSessions.get(deviceFingerprint);
     guest.last_seen_at = new Date().toISOString();
+    setDeviceSession(deviceFingerprint, guest);
     req.caller = {
       ...guest,
       is_guest: true,
@@ -388,7 +485,7 @@ const resolveCallerMiddleware = async (req, res, next) => {
         is_guest: true,
         auth_source: 'device_guest',
       };
-      deviceSessions.set(deviceFingerprint, hydrated);
+      setDeviceSession(deviceFingerprint, hydrated);
       req.caller = hydrated;
       return next();
     }
@@ -494,7 +591,7 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
       last_seen_at: now,
     };
 
-    deviceSessions.set(device_fingerprint, sessionRecord);
+    setDeviceSession(device_fingerprint, sessionRecord);
 
     if (supabase) {
       await supabase
@@ -542,7 +639,7 @@ app.get('/api/session/status', sessionStatusLimiter, async (req, res) => {
       .maybeSingle();
     if (dbGuest) {
       session = { ...(session || {}), ...dbGuest };
-      deviceSessions.set(fp, session);
+      setDeviceSession(fp, session);
     }
   }
 
@@ -554,6 +651,7 @@ app.get('/api/session/status', sessionStatusLimiter, async (req, res) => {
   if (req.query.route) {
     session.current_route = String(req.query.route).slice(0, 80);
   }
+  setDeviceSession(fp, session);
   return res.json({ session: sanitizePublicSession(session) });
 });
 
@@ -579,7 +677,7 @@ app.post('/api/session/progress', mutationLimiter, resolveCallerMiddleware, asyn
     }
     if (current_route) record.current_route = String(current_route).slice(0, 80);
     record.last_seen_at = new Date().toISOString();
-    deviceSessions.set(fp, record);
+    setDeviceSession(fp, record);
 
     if (supabase) {
       await supabase
@@ -649,7 +747,7 @@ app.get('/api/admin/sessions', adminReadLimiter, resolveCallerMiddleware, requir
     if (Array.isArray(dbGuests)) {
       for (const g of dbGuests) {
         if (!deviceSessions.has(g.device_fingerprint)) {
-          deviceSessions.set(g.device_fingerprint, g);
+          setDeviceSession(g.device_fingerprint, g);
           guests.push(g);
         }
       }
@@ -709,7 +807,7 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     current.overridden_at = new Date().toISOString();
     current.last_seen_at = new Date().toISOString();
 
-    deviceSessions.set(device_fingerprint, current);
+    setDeviceSession(device_fingerprint, current);
 
     if (supabase) {
       await supabase
