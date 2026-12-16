@@ -472,6 +472,68 @@ BEGIN
     RAISE NOTICE '[FAIL] #%: academy_invites direct UPDATE blocked & atomic RPC', v_test_no;
   END IF;
 
+  -- ── Test 15: account_type='superadmin' with role='student' is NOT admin ──
+  v_test_no := v_test_no + 1;
+
+  -- Set user_c to role='student' and legacy account_type='superadmin' via service_role
+  SET LOCAL ROLE service_role;
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}'::text, true);
+  UPDATE public.profiles
+  SET role = 'student', account_type = 'superadmin'
+  WHERE id = v_user_c;
+  RESET ROLE;
+
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_user_c::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_user_c, 'role', 'authenticated')::text, true);
+  SELECT public.is_admin() INTO v_is_admin;
+  SELECT count(*) INTO v_rows FROM public.profiles WHERE id IN (v_user_a, v_user_b, v_user_c);
+  RESET ROLE;
+
+  -- Restore user_c's role and account_type
+  SET LOCAL ROLE service_role;
+  PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}'::text, true);
+  UPDATE public.profiles
+  SET role = 'student', account_type = 'workspace'
+  WHERE id = v_user_c;
+  RESET ROLE;
+
+  IF v_is_admin = false AND v_rows = 1 THEN
+    v_pass_count := v_pass_count + 1;
+    INSERT INTO _auth_test_results VALUES (v_test_no, 'role=student with account_type=superadmin is NOT admin', 'PASS', 'is_admin()=false; saw only own profile (1 row); restored user_c');
+    RAISE NOTICE '[PASS] #%: role=student with account_type=superadmin is NOT admin', v_test_no;
+  ELSE
+    v_fail_count := v_fail_count + 1;
+    INSERT INTO _auth_test_results VALUES (v_test_no, 'role=student with account_type=superadmin is NOT admin', 'FAIL', format('is_admin=%s visible_rows=%s', v_is_admin, v_rows));
+    RAISE NOTICE '[FAIL] #%: role=student with account_type=superadmin is NOT admin', v_test_no;
+  END IF;
+
+  -- ── Test 16 (Positive): role='admin' profile still satisfies is_admin() ──
+  v_test_no := v_test_no + 1;
+
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+  PERFORM set_config('request.jwt.claim.sub', v_user_a::text, true);
+  PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_user_a, 'role', 'authenticated')::text, true);
+  SELECT public.is_admin() INTO v_admin_check;
+  SELECT count(*) INTO v_count FROM public.profiles WHERE id IN (v_user_a, v_user_b, v_user_c);
+  RESET ROLE;
+
+  IF v_admin_check = true AND v_count = 3 THEN
+    v_pass_count := v_pass_count + 1;
+    INSERT INTO _auth_test_results VALUES (v_test_no, 'Positive: role=admin profile still satisfies is_admin()', 'PASS', 'is_admin()=true; admin saw all 3 test profiles');
+    RAISE NOTICE '[PASS] #%: Positive: role=admin profile still satisfies is_admin()', v_test_no;
+  ELSE
+    v_fail_count := v_fail_count + 1;
+    INSERT INTO _auth_test_results VALUES (v_test_no, 'Positive: role=admin profile still satisfies is_admin()', 'FAIL', format('is_admin=%s visible_rows=%s', v_admin_check, v_count));
+    RAISE NOTICE '[FAIL] #%: Positive: role=admin profile still satisfies is_admin()', v_test_no;
+  END IF;
+
   RAISE NOTICE '============================================================';
   RAISE NOTICE 'AUTH HARDENING TEST SUMMARY: % PASSED, % FAILED', v_pass_count, v_fail_count;
   RAISE NOTICE '============================================================';

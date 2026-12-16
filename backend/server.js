@@ -532,7 +532,22 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
     const ipHash = hashIpAddress(req);
     const userAgent = String(req.headers['user-agent'] || '').slice(0, 180);
 
-    const existing = deviceSessions.get(device_fingerprint);
+    let existing = deviceSessions.get(device_fingerprint);
+    if (!existing && supabase) {
+      const { data: dbGuest, error: lookupError } = await supabase
+        .from('device_guest_sessions')
+        .select('*')
+        .eq('device_fingerprint', device_fingerprint)
+        .maybeSingle();
+      if (lookupError) {
+        console.error('[Session Register Lookup Error]:', lookupError.message);
+        return res.status(500).json({ error: 'Could not verify existing device session.' });
+      }
+      if (dbGuest) {
+        existing = { ...dbGuest, is_guest: true };
+        setDeviceSession(device_fingerprint, existing);
+      }
+    }
     let resolvedTier = existing?.access_tier || 'guest_restricted';
     let resolvedRole = ALLOWED_GUEST_ROLES.has(existing?.role) ? existing.role : 'guest';
     let resolvedTrack = audience_track || existing?.audience_track || 'foundation';
@@ -591,10 +606,8 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
       last_seen_at: now,
     };
 
-    setDeviceSession(device_fingerprint, sessionRecord);
-
     if (supabase) {
-      await supabase
+      const { error: upsertError } = await supabase
         .from('device_guest_sessions')
         .upsert(
           {
@@ -613,7 +626,13 @@ app.post('/api/session/register', sessionLimiter, async (req, res) => {
           },
           { onConflict: 'device_fingerprint' }
         );
+      if (upsertError) {
+        console.error('[Session Register Upsert Error]:', upsertError.message);
+        return res.status(500).json({ error: 'Failed to register session.' });
+      }
     }
+
+    setDeviceSession(device_fingerprint, sessionRecord);
 
     return res.json({
       session: sanitizePublicSession(sessionRecord),
@@ -792,13 +811,18 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     if (role && !validGuestRoles.includes(role)) {
       return res.status(400).json({ error: 'Admin roles can only be assigned to registered user profiles.' });
     }
-    const current = deviceSessions.get(device_fingerprint) || {
-      id: `guest_${device_fingerprint.slice(0, 12)}`,
-      device_fingerprint,
-      display_name: display_name || 'VIP Guest',
-      is_guest: true,
-      created_at: new Date().toISOString(),
-    };
+    const existingGuest = deviceSessions.get(device_fingerprint);
+    const current = existingGuest
+      ? { ...existingGuest }
+      : {
+          id: `guest_${device_fingerprint.slice(0, 12)}`,
+          device_fingerprint,
+          display_name: display_name || 'VIP Guest',
+          access_tier: 'guest_restricted',
+          role: 'guest',
+          is_guest: true,
+          created_at: new Date().toISOString(),
+        };
 
     if (access_tier) current.access_tier = access_tier;
     if (role) current.role = role;
@@ -807,10 +831,8 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     current.overridden_at = new Date().toISOString();
     current.last_seen_at = new Date().toISOString();
 
-    setDeviceSession(device_fingerprint, current);
-
     if (supabase) {
-      await supabase
+      const { error: upsertError } = await supabase
         .from('device_guest_sessions')
         .upsert(
           {
@@ -823,7 +845,13 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
           },
           { onConflict: 'device_fingerprint' }
         );
+      if (upsertError) {
+        console.error('[Admin Override Guest Upsert Error]:', upsertError.message);
+        return res.status(500).json({ error: 'Failed to update session.' });
+      }
     }
+
+    setDeviceSession(device_fingerprint, current);
 
     return res.json({ success: true, updated_guest: current });
   }
@@ -836,7 +864,7 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
 
     const { data: targetProfile, error: targetError } = await supabase
       .from('profiles')
-      .select('id, role')
+      .select('id, role, account_type')
       .eq('id', user_id)
       .maybeSingle();
 
@@ -847,7 +875,11 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
       return res.status(403).json({ error: 'You cannot change your own role.' });
     }
 
-    if (adminRoles.includes(targetProfile.role) && !callerIsSuperadmin) {
+    const targetIsAdminProfile =
+      adminRoles.includes(targetProfile.role) ||
+      targetProfile.account_type === 'superadmin';
+
+    if (targetIsAdminProfile && !callerIsSuperadmin) {
       return res.status(403).json({
         error: 'Only a superadmin or valid ADMIN_OVERRIDE_KEY may modify an admin or superadmin profile.',
       });
@@ -862,6 +894,13 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     const updates = {};
     if (access_tier) updates.access_tier = access_tier;
     if (role) updates.role = role;
+    if (
+      role &&
+      role !== 'superadmin' &&
+      (targetProfile.role === 'superadmin' || targetProfile.account_type === 'superadmin')
+    ) {
+      updates.account_type = 'workspace';
+    }
     if (display_name) updates.display_name = String(display_name).trim().slice(0, 60);
 
     const { data, error } = await supabase
