@@ -18,6 +18,7 @@ export default function Login() {
     const {
         session,
         isAuthenticated,
+        authLoading,
         displayName,
         role,
         deviceFingerprint,
@@ -27,6 +28,9 @@ export default function Login() {
         joinEventCohort,
         signOut,
     } = useApp();
+
+    const isAdmin =
+        !authLoading && isAuthenticated && (role === 'admin' || role === 'superadmin');
 
     const [mode, setMode] = useState('guest'); // 'guest' | 'event' | 'account'
     const [nameInput, setNameInput] = useState(displayName || '');
@@ -581,15 +585,17 @@ export default function Login() {
                         </div>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={() => navigate('/admin')}
-                        className="vg-btn vg-btn-secondary"
-                        style={{ width: '100%' }}
-                    >
-                        <Shield size={15} />
-                        Open founder host console
-                    </button>
+                    {isAdmin && (
+                        <button
+                            type="button"
+                            onClick={() => navigate('/admin')}
+                            className="vg-btn vg-btn-secondary"
+                            style={{ width: '100%' }}
+                        >
+                            <Shield size={15} />
+                            Open founder host console
+                        </button>
+                    )}
                 </div>
             </div>
         </div>

@@ -22,7 +22,7 @@ const NAV_ITEMS = [
     { to: '/explore', label: '3D Aircraft Hangar', icon: Compass },
     { to: '/lab', label: 'Wind Tunnel & Lab', icon: Sliders },
     { to: '/events', label: 'Workshops', icon: Users },
-    { to: '/admin', label: 'Host Console', icon: ShieldCheck },
+    { to: '/admin', label: 'Host Console', icon: ShieldCheck, adminOnly: true },
 ];
 
 export default function AppShell({ children }) {
@@ -33,11 +33,18 @@ export default function AppShell({ children }) {
         theme,
         toggleTheme,
         session,
+        isAuthenticated,
+        role,
+        authLoading,
         deviceFingerprint,
         capabilities,
         audienceTrack,
         setAudienceTrack,
     } = useApp();
+
+    const isAdmin =
+        !authLoading && isAuthenticated && (role === 'admin' || role === 'superadmin');
+    const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
 
     return (
         <div
@@ -84,7 +91,7 @@ export default function AppShell({ children }) {
 
                     {/* Pill Navigation Links with Hover Preload */}
                     <nav className="hidden md:flex" style={{ alignItems: 'center', gap: '6px' }}>
-                        {NAV_ITEMS.map((item) => {
+                        {visibleNavItems.map((item) => {
                             const Icon = item.icon;
                             const isActive = item.exact
                                 ? location.pathname === item.to
@@ -245,7 +252,7 @@ export default function AppShell({ children }) {
                         </div>
                     </div>
 
-                    {NAV_ITEMS.map((item) => {
+                    {visibleNavItems.map((item) => {
                         const Icon = item.icon;
                         return (
                             <Link

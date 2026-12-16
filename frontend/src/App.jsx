@@ -6,6 +6,7 @@ import LandingPage from './pages/LandingPage';
 import Login from './pages/Login';
 import EventsPage from './pages/EventsPage';
 import Admin from './pages/Admin';
+import AdminRoute from './components/AdminRoute';
 import { PrivacyPolicy, TermsOfService } from './pages/LegalPages';
 import { preloadF16Assets } from './components/three/F16FalconAssembly';
 import { preloadTurbofanAssets } from './components/three/TurbofanExplorer3D';
@@ -90,7 +91,14 @@ export default function App() {
                             />
                             <Route path="/events" element={<EventsPage />} />
                             <Route path="/login" element={<Login />} />
-                            <Route path="/admin" element={<Admin />} />
+                            <Route
+                                path="/admin"
+                                element={
+                                    <AdminRoute>
+                                        <Admin />
+                                    </AdminRoute>
+                                }
+                            />
                             <Route path="/privacy" element={<PrivacyPolicy />} />
                             <Route path="/terms" element={<TermsOfService />} />
                             <Route path="*" element={<Navigate to="/" replace />} />
