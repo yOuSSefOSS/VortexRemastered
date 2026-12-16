@@ -732,6 +732,35 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
 
   // 2. Override a Registered Supabase User Profile
   if (user_id && supabase) {
+    const callerIsSuperadmin =
+      hasValidAdminOverrideKey(req) || req.caller?.role === 'superadmin';
+    const adminRoles = ['admin', 'superadmin'];
+
+    const { data: targetProfile, error: targetError } = await supabase
+      .from('profiles')
+      .select('id, role')
+      .eq('id', user_id)
+      .maybeSingle();
+
+    if (targetError) return res.status(500).json({ error: targetError.message });
+    if (!targetProfile) return res.status(404).json({ error: 'Target user profile not found.' });
+
+    if (role && req.caller?.id === user_id && role !== targetProfile.role) {
+      return res.status(403).json({ error: 'You cannot change your own role.' });
+    }
+
+    if (adminRoles.includes(targetProfile.role) && !callerIsSuperadmin) {
+      return res.status(403).json({
+        error: 'Only a superadmin or valid ADMIN_OVERRIDE_KEY may modify an admin or superadmin profile.',
+      });
+    }
+
+    if (role && adminRoles.includes(role) && !callerIsSuperadmin) {
+      return res.status(403).json({
+        error: 'Only a superadmin or valid ADMIN_OVERRIDE_KEY may grant admin or superadmin roles.',
+      });
+    }
+
     const updates = {};
     if (access_tier) updates.access_tier = access_tier;
     if (role) updates.role = role;
