@@ -95,15 +95,15 @@ export default function Admin() {
 
             const serverSessions = Array.isArray(rawList)
                 ? rawList.map((s) => ({
-                      deviceFingerprint: s.deviceFingerprint || s.device_fingerprint,
-                      displayName: s.displayName || s.display_name || 'Guest',
-                      accessTier: s.accessTier || s.access_tier || 'guest_restricted',
-                      role: s.role || 'guest',
-                      eventCode: s.eventCode || s.event_code || null,
-                      quizScores: s.quizScores || s.quiz_scores || {},
-                      completedSubsystems: s.completedSubsystems || Object.keys(s.progress || {}),
-                      updatedAt: s.updatedAt || s.last_seen_at || new Date().toISOString(),
-                  }))
+                    deviceFingerprint: s.deviceFingerprint || s.device_fingerprint,
+                    displayName: s.displayName || s.display_name || 'Guest',
+                    accessTier: s.accessTier || s.access_tier || 'guest_restricted',
+                    role: s.role || 'guest',
+                    eventCode: s.eventCode || s.event_code || null,
+                    quizScores: s.quizScores || s.quiz_scores || {},
+                    completedSubsystems: s.completedSubsystems || Object.keys(s.progress || {}),
+                    updatedAt: s.updatedAt || s.last_seen_at || new Date().toISOString(),
+                }))
                 : [];
 
             // Always ensure the current local device session is visible at the top of the roster
@@ -236,11 +236,11 @@ export default function Admin() {
                 prev.map((p) =>
                     p.id === profile.id
                         ? {
-                              ...p,
-                              ...(updated || {}),
-                              access_tier: resolvedTier,
-                              role: resolvedRole,
-                          }
+                            ...p,
+                            ...(updated || {}),
+                            access_tier: resolvedTier,
+                            role: resolvedRole,
+                        }
                         : p
                 )
             );
@@ -368,13 +368,12 @@ export default function Admin() {
                         className="vg-card"
                         style={{
                             padding: '12px 16px',
-                            borderLeft: `3px solid ${
-                                statusBanner.type === 'error'
-                                    ? 'var(--status-danger)'
-                                    : statusBanner.type === 'success'
+                            borderLeft: `3px solid ${statusBanner.type === 'error'
+                                ? 'var(--status-danger)'
+                                : statusBanner.type === 'success'
                                     ? 'var(--status-success)'
                                     : 'var(--accent-primary)'
-                            }`,
+                                }`,
                             background:
                                 statusBanner.type === 'error'
                                     ? 'var(--status-danger-subtle)'
@@ -698,13 +697,12 @@ export default function Admin() {
                                                 <td style={{ padding: '12px' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                         <span
-                                                            className={`vg-badge ${
-                                                                currentTier === 'vip_full'
-                                                                    ? 'vg-badge-success'
-                                                                    : currentTier === 'guest_restricted'
+                                                            className={`vg-badge ${currentTier === 'vip_full'
+                                                                ? 'vg-badge-success'
+                                                                : currentTier === 'guest_restricted'
                                                                     ? 'vg-badge-warning'
                                                                     : 'vg-badge-accent'
-                                                            }`}
+                                                                }`}
                                                         >
                                                             {tierDef.label}
                                                         </span>
@@ -747,8 +745,8 @@ export default function Admin() {
                                                             isRowLockedForNonSuperadmin
                                                                 ? adminLockTooltip
                                                                 : isSelf
-                                                                ? 'You cannot change your own role'
-                                                                : undefined
+                                                                    ? 'You cannot change your own role'
+                                                                    : undefined
                                                         }
                                                         onChange={(e) =>
                                                             handleProfileDraftChange(
@@ -878,13 +876,12 @@ export default function Admin() {
                                             <td style={{ padding: '12px' }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                     <span
-                                                        className={`vg-badge ${
-                                                            sess.accessTier === 'vip_full'
-                                                                ? 'vg-badge-success'
-                                                                : sess.accessTier === 'guest_restricted'
+                                                        className={`vg-badge ${sess.accessTier === 'vip_full'
+                                                            ? 'vg-badge-success'
+                                                            : sess.accessTier === 'guest_restricted'
                                                                 ? 'vg-badge-warning'
                                                                 : 'vg-badge-accent'
-                                                        }`}
+                                                            }`}
                                                     >
                                                         {tierDef.label}
                                                     </span>
@@ -902,9 +899,15 @@ export default function Admin() {
                                                 </div>
                                             </td>
                                             <td style={{ padding: '12px', textAlign: 'right' }}>
-                                                <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap' }}>
+                                                <div style={{ display: 'inline-flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                                                     <button
                                                         type="button"
+                                                        disabled={sess.isCurrentDevice}
+                                                        title={
+                                                            sess.isCurrentDevice
+                                                                ? 'Your own account is managed from the Registered users table'
+                                                                : undefined
+                                                        }
                                                         onClick={() =>
                                                             handleInstantOverride(
                                                                 sess.deviceFingerprint,
@@ -912,33 +915,43 @@ export default function Admin() {
                                                                 'guest'
                                                             )
                                                         }
-                                                        className={`vg-btn vg-btn-sm ${
-                                                            sess.accessTier === 'guest_restricted'
-                                                                ? 'vg-btn-primary'
-                                                                : 'vg-btn-secondary'
-                                                        }`}
+                                                        className={`vg-btn vg-btn-sm ${sess.accessTier === 'guest_restricted'
+                                                            ? 'vg-btn-primary'
+                                                            : 'vg-btn-secondary'
+                                                            }`}
                                                     >
                                                         Guest preview
                                                     </button>
                                                     <button
                                                         type="button"
+                                                        disabled={sess.isCurrentDevice}
+                                                        title={
+                                                            sess.isCurrentDevice
+                                                                ? 'Your own account is managed from the Registered users table'
+                                                                : undefined
+                                                        }
                                                         onClick={() =>
                                                             handleInstantOverride(
                                                                 sess.deviceFingerprint,
                                                                 'event_cohort',
-                                                                'student'
+                                                                'event_participant'
                                                             )
                                                         }
-                                                        className={`vg-btn vg-btn-sm ${
-                                                            sess.accessTier === 'event_cohort'
-                                                                ? 'vg-btn-primary'
-                                                                : 'vg-btn-secondary'
-                                                        }`}
+                                                        className={`vg-btn vg-btn-sm ${sess.accessTier === 'event_cohort'
+                                                            ? 'vg-btn-primary'
+                                                            : 'vg-btn-secondary'
+                                                            }`}
                                                     >
                                                         Event cohort
                                                     </button>
                                                     <button
                                                         type="button"
+                                                        disabled={sess.isCurrentDevice}
+                                                        title={
+                                                            sess.isCurrentDevice
+                                                                ? 'Your own account is managed from the Registered users table'
+                                                                : undefined
+                                                        }
                                                         onClick={() =>
                                                             handleInstantOverride(
                                                                 sess.deviceFingerprint,
@@ -946,15 +959,25 @@ export default function Admin() {
                                                                 'vip_professor'
                                                             )
                                                         }
-                                                        className={`vg-btn vg-btn-sm ${
-                                                            sess.accessTier === 'vip_full'
-                                                                ? 'vg-btn-primary'
-                                                                : 'vg-btn-secondary'
-                                                        }`}
+                                                        className={`vg-btn vg-btn-sm ${sess.accessTier === 'vip_full'
+                                                            ? 'vg-btn-primary'
+                                                            : 'vg-btn-secondary'
+                                                            }`}
                                                     >
                                                         VIP / Faculty
                                                     </button>
                                                 </div>
+                                                {sess.isCurrentDevice && (
+                                                    <div
+                                                        style={{
+                                                            fontSize: '0.7rem',
+                                                            color: 'var(--text-secondary)',
+                                                            marginTop: '4px',
+                                                        }}
+                                                    >
+                                                        Your own account is managed from the Registered users table
+                                                    </div>
+                                                )}
                                             </td>
                                         </tr>
                                     );

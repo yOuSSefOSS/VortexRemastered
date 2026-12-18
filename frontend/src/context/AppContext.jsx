@@ -39,10 +39,10 @@ function buildAuthenticatedSession(sbUser, profile, deviceFingerprint) {
     ? profile.access_tier || (isProfileAdmin ? 'vip_full' : 'guest_restricted')
     : 'guest_restricted';
   const resolvedTrack =
-    hasProfile && profile.audience_track
-      ? profile.audience_track
-      : resolvedTier === 'guest_restricted'
+    resolvedTier === 'guest_restricted'
       ? 'foundation'
+      : hasProfile && profile.audience_track
+      ? profile.audience_track
       : 'engineering';
 
   return {
@@ -98,20 +98,30 @@ export function AppProvider({ children }) {
   const authSeqRef = useRef(0);
 
   // Session & Identity State (Supports Registered User, Device-Bound Guest, and Live Event Participant)
-  // Never trust role or tier from localStorage for logged-in users (is_guest === false).
+  // Never trust role or tier from localStorage (for guests or logged-in users); default to guest_restricted/guest until confirmed by server.
   const [session, setSession] = useState(() => {
+    const base = buildDefaultGuestSession(deviceFingerprint);
     const cached = loadStoredSession();
     if (cached && cached.is_guest !== false) {
-      return cached;
+      return {
+        ...base,
+        display_name: cached.display_name || base.display_name,
+        event_code: cached.event_code || null,
+        progress: cached.progress || {},
+        quiz_scores: cached.quiz_scores || {},
+        is_initialized: Boolean(cached.is_initialized),
+      };
     }
-    return buildDefaultGuestSession(deviceFingerprint);
+    return base;
   });
 
   const [authLoading, setAuthLoading] = useState(true);
 
   // Audience depth mode ('foundation' for K-12/High School vs 'engineering' for University/Faculty)
-  const [audienceTrack, setAudienceTrackState] = useState(
-    () => session?.audience_track || 'foundation'
+  const [audienceTrack, setAudienceTrackState] = useState(() =>
+    session?.access_tier === 'guest_restricted'
+      ? 'foundation'
+      : session?.audience_track || 'foundation'
   );
 
   // Shared Aerospace Environment & Active NACA Parameters
@@ -162,14 +172,19 @@ export function AppProvider({ children }) {
     [customAirfoils]
   );
 
-  // Sync session changes to localStorage (guest sessions only; never persist logged-in role/tier)
+  // Sync session changes to localStorage (guest sessions only; never persist role or access_tier)
   const updateSessionState = useCallback((nextSession) => {
     setSession((prev) => {
       const merged = { ...prev, ...nextSession, is_initialized: true };
+      const effectiveTier = merged.access_tier || 'guest_restricted';
+      if (effectiveTier === 'guest_restricted') {
+        merged.audience_track = 'foundation';
+      }
       if (merged.is_guest === false) {
         saveStoredSession(null);
       } else {
-        saveStoredSession(merged);
+        const { access_tier: _ignoredTier, role: _ignoredRole, ...safeGuestCache } = merged;
+        saveStoredSession(safeGuestCache);
       }
       if (merged.audience_track) {
         setAudienceTrackState(merged.audience_track);
@@ -590,22 +605,6 @@ export function AppProvider({ children }) {
     [enterAsGuestOrEvent]
   );
 
-  const applyLocalFounderOverride = useCallback(
-    (newTier, newRole = 'vip_professor') => {
-      // Device override must never overwrite a logged-in user's role or tier
-      if (isAuthenticatedRef.current) {
-        return;
-      }
-      updateSessionState({
-        access_tier: newTier,
-        role: newRole,
-        audience_track: newTier === 'guest_restricted' ? 'foundation' : 'engineering',
-        is_guest: true,
-      });
-    },
-    [updateSessionState]
-  );
-
   const progressObj = useMemo(
     () => ({
       completedSubsystems: Object.keys(session.progress || {}).filter(
@@ -640,7 +639,6 @@ export function AppProvider({ children }) {
       enterAsGuestOrEvent,
       startGuestSession,
       joinEventCohort,
-      applyLocalFounderOverride,
       updateSessionState,
       saveProgress,
       saveModuleProgress: saveProgress,
@@ -682,7 +680,6 @@ export function AppProvider({ children }) {
       enterAsGuestOrEvent,
       startGuestSession,
       joinEventCohort,
-      applyLocalFounderOverride,
       updateSessionState,
       saveProgress,
       progressObj,

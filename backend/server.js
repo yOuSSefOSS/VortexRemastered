@@ -1,7 +1,7 @@
 if (process.env.NODE_ENV !== 'production') {
   try {
     require('dotenv').config();
-  } catch (_) {}
+  } catch (_) { }
 }
 
 const express = require('express');
@@ -61,9 +61,9 @@ const isSupabaseConfigured =
 
 const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseServiceKey, {
-      auth: { persistSession: false },
-      realtime: { websocket: WebSocket, transport: WebSocket },
-    })
+    auth: { persistSession: false },
+    realtime: { websocket: WebSocket, transport: WebSocket },
+  })
   : null;
 
 // ─── CORS & PAYLOAD LIMITS ──────────────────────────────────────────────────
@@ -271,10 +271,10 @@ function startPythonDaemon() {
     const pythonCmd = fs.existsSync(venvPython)
       ? venvPython
       : fs.existsSync(dockerVenvPython)
-      ? dockerVenvPython
-      : process.platform === 'win32'
-      ? 'python'
-      : 'python3';
+        ? dockerVenvPython
+        : process.platform === 'win32'
+          ? 'python'
+          : 'python3';
 
     pythonProcess = spawn(pythonCmd, ['run_nf.py', '--daemon'], {
       cwd: __dirname,
@@ -811,7 +811,22 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     if (role && !validGuestRoles.includes(role)) {
       return res.status(400).json({ error: 'Admin roles can only be assigned to registered user profiles.' });
     }
-    const existingGuest = deviceSessions.get(device_fingerprint);
+    let existingGuest = deviceSessions.get(device_fingerprint);
+    if (!existingGuest && supabase) {
+      const { data: dbGuest, error: lookupError } = await supabase
+        .from('device_guest_sessions')
+        .select('*')
+        .eq('device_fingerprint', device_fingerprint)
+        .maybeSingle();
+      if (lookupError) {
+        console.error('[Admin Override Guest Lookup Error]:', lookupError.message);
+        return res.status(500).json({ error: 'Failed to load device session.' });
+      }
+      if (dbGuest) {
+        existingGuest = { ...dbGuest, is_guest: true };
+      }
+    }
+
     const current = existingGuest
       ? { ...existingGuest }
       : {
@@ -820,16 +835,31 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
           display_name: display_name || 'VIP Guest',
           access_tier: 'guest_restricted',
           role: 'guest',
+          event_code: null,
           is_guest: true,
           created_at: new Date().toISOString(),
         };
 
-    if (access_tier) current.access_tier = access_tier;
+    if (access_tier) {
+      current.access_tier = access_tier;
+      current.event_code = null;
+      if (access_tier === 'guest_restricted') {
+        current.audience_track = 'foundation';
+      }
+    }
     if (role) current.role = role;
-    if (audience_track) current.audience_track = audience_track;
+    if (audience_track && current.access_tier !== 'guest_restricted') {
+      current.audience_track = audience_track;
+    }
     if (display_name) current.display_name = String(display_name).trim().slice(0, 60);
     current.overridden_at = new Date().toISOString();
     current.last_seen_at = new Date().toISOString();
+
+    const resolvedAudienceTrack =
+      current.access_tier === 'guest_restricted'
+        ? 'foundation'
+        : current.audience_track || 'engineering';
+    current.audience_track = resolvedAudienceTrack;
 
     if (supabase) {
       const { error: upsertError } = await supabase
@@ -840,7 +870,8 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
             display_name: current.display_name,
             access_tier: current.access_tier,
             role: current.role,
-            audience_track: current.audience_track || 'engineering',
+            audience_track: resolvedAudienceTrack,
+            event_code: current.event_code ?? null,
             last_seen_at: current.last_seen_at,
           },
           { onConflict: 'device_fingerprint' }
