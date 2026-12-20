@@ -52,12 +52,19 @@ app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 // ─── SUPABASE SERVICE CLIENT ────────────────────────────────────────────────
 const supabaseUrl = process.env.SUPABASE_URL || '';
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
 const isSupabaseConfigured =
   Boolean(supabaseUrl && supabaseServiceKey) &&
   !supabaseUrl.includes('placeholder') &&
   !supabaseUrl.includes('your_supabase') &&
   !supabaseServiceKey.includes('placeholder') &&
   !supabaseServiceKey.includes('your_supabase');
+const isSupabaseAnonConfigured =
+  Boolean(supabaseUrl && supabaseAnonKey) &&
+  !supabaseUrl.includes('placeholder') &&
+  !supabaseUrl.includes('your_supabase') &&
+  !supabaseAnonKey.includes('placeholder') &&
+  !supabaseAnonKey.includes('your_supabase');
 
 const supabase = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseServiceKey, {
@@ -65,6 +72,16 @@ const supabase = isSupabaseConfigured
     realtime: { websocket: WebSocket, transport: WebSocket },
   })
   : null;
+
+function createThrowawayAnonSupabaseClient() {
+  if (!isSupabaseAnonConfigured) return null;
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+    },
+  });
+}
 
 // ─── CORS & PAYLOAD LIMITS ──────────────────────────────────────────────────
 const DEV_LOCALHOST_ORIGINS = [
@@ -192,6 +209,88 @@ const mutationLimiter = rateLimit({
   validate: rateLimitValidate,
   message: { error: 'Too many write requests. Please slow down.' },
 });
+
+const loginIpLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: rateLimitValidate,
+  message: { error: 'Too many failed login attempts from this network. Please try again later.' },
+});
+
+// ─── BOUNDED LOGIN ATTEMPT LOCKOUT STORE (PER EMAIL + IP PAIR) ──────────────
+const LOGIN_LOCKOUT_MAX_ATTEMPTS = 5;
+const parsedLoginLockoutWindowMs = Number.parseInt(
+  process.env.LOGIN_LOCKOUT_WINDOW_MS || String(15 * 60 * 1000),
+  10
+);
+const LOGIN_LOCKOUT_WINDOW_MS =
+  Number.isFinite(parsedLoginLockoutWindowMs) && parsedLoginLockoutWindowMs > 0
+    ? parsedLoginLockoutWindowMs
+    : 15 * 60 * 1000;
+const parsedMaxLoginAttemptEntries = Number.parseInt(
+  process.env.MAX_LOGIN_ATTEMPT_ENTRIES || '5000',
+  10
+);
+const MAX_LOGIN_ATTEMPT_ENTRIES =
+  Number.isFinite(parsedMaxLoginAttemptEntries) && parsedMaxLoginAttemptEntries > 0
+    ? parsedMaxLoginAttemptEntries
+    : 5000;
+const loginAttempts = new Map();
+
+function hashLoginAttemptKey(normalizedEmail, req) {
+  const rawIp = req.ip || req.socket?.remoteAddress || '0.0.0.0';
+  return crypto
+    .createHash('sha256')
+    .update(`${normalizedEmail}|${rawIp}|${IP_HASH_SALT}`)
+    .digest('hex');
+}
+
+function setLoginAttemptEntry(key, entry) {
+  if (!key) return;
+  if (loginAttempts.has(key)) {
+    loginAttempts.delete(key);
+  }
+  loginAttempts.set(key, entry);
+  while (loginAttempts.size > MAX_LOGIN_ATTEMPT_ENTRIES) {
+    const oldestKey = loginAttempts.keys().next().value;
+    loginAttempts.delete(oldestKey);
+  }
+}
+
+function sendLockoutResponse(res, lockedUntil, now = Date.now()) {
+  const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+  const retryAfterMinutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  res.set('Retry-After', String(retryAfterSeconds));
+  return res.status(429).json({
+    error: `Too many attempts. Try again in ${retryAfterMinutes} minute${
+      retryAfterMinutes === 1 ? '' : 's'
+    }.`,
+  });
+}
+
+function isInvalidCredentialsError(err) {
+  if (!err) return false;
+  if (err.code === 'invalid_credentials') return true;
+  const msg = String(err.message || '');
+  return /invalid login credentials/i.test(msg);
+}
+
+function isEmailNotConfirmedError(err) {
+  if (!err) return false;
+  if (err.code === 'email_not_confirmed') return true;
+  const msg = String(err.message || '');
+  return /email not confirmed/i.test(msg);
+}
+
+function isUpstreamRateLimitError(err) {
+  if (!err) return false;
+  if (err.status === 429 || err.code === 'over_request_rate_limit') return true;
+  const msg = String(err.message || '');
+  return /rate limit/i.test(msg);
+}
 
 // ─── IN-MEMORY DEVICE & EVENT REGISTRY (FAST CACHE + LOCAL FALLBACK) ────────
 // Synced with Supabase tables `device_guest_sessions` and `event_cohorts` when configured.
@@ -512,6 +611,148 @@ app.get('/api/status', statusLimiter, (req, res) => {
   });
 });
 
+// ─── AUTH LOGIN WITH TEMPORARY PER-(EMAIL, IP) LOCKOUT ──────────────────────
+app.post('/api/auth/login', loginIpLimiter, async (req, res) => {
+  const { email, password } = req.body || {};
+
+  if (
+    typeof email !== 'string' ||
+    typeof password !== 'string' ||
+    email.trim().length === 0 ||
+    email.trim().length > 254 ||
+    password.length === 0 ||
+    password.length > 1024
+  ) {
+    return res.status(400).json({ error: 'Valid email and password are required.' });
+  }
+
+  const normalizedEmail = email.trim().toLowerCase();
+  if (/\s/.test(normalizedEmail) || !normalizedEmail.includes('@')) {
+    return res.status(400).json({ error: 'Valid email and password are required.' });
+  }
+
+  const authClient = createThrowawayAnonSupabaseClient();
+  if (!authClient) {
+    return res.status(503).json({ error: 'Authentication service is not configured.' });
+  }
+
+  const attemptKey = hashLoginAttemptKey(normalizedEmail, req);
+  const now = Date.now();
+  const existingEntry = loginAttempts.get(attemptKey);
+
+  if (existingEntry) {
+    if (existingEntry.lockedUntil) {
+      if (now < existingEntry.lockedUntil) {
+        return sendLockoutResponse(res, existingEntry.lockedUntil, now);
+      }
+      loginAttempts.delete(attemptKey);
+    } else if (now >= existingEntry.windowExpiresAt) {
+      loginAttempts.delete(attemptKey);
+    }
+  }
+
+  try {
+    const { data, error } = await authClient.auth.signInWithPassword({
+      email: normalizedEmail,
+      password,
+    });
+
+    if (error) {
+      if (isEmailNotConfirmedError(error)) {
+        return res.status(403).json({
+          error: 'Please confirm your email address before signing in.',
+        });
+      }
+
+      if (isUpstreamRateLimitError(error)) {
+        return res.status(429).json({
+          error: 'Too many authentication requests. Please try again shortly.',
+        });
+      }
+
+      if (isInvalidCredentialsError(error)) {
+        const failNow = Date.now();
+        let current = loginAttempts.get(attemptKey);
+        if (current) {
+          if (current.lockedUntil) {
+            if (failNow < current.lockedUntil) {
+              return sendLockoutResponse(res, current.lockedUntil, failNow);
+            }
+            loginAttempts.delete(attemptKey);
+            current = null;
+          } else if (failNow >= current.windowExpiresAt) {
+            loginAttempts.delete(attemptKey);
+            current = null;
+          }
+        }
+
+        const nextCount = (current ? current.count : 0) + 1;
+        const windowExpiresAt = current
+          ? current.windowExpiresAt
+          : failNow + LOGIN_LOCKOUT_WINDOW_MS;
+        const lockedUntil =
+          nextCount >= LOGIN_LOCKOUT_MAX_ATTEMPTS
+            ? failNow + LOGIN_LOCKOUT_WINDOW_MS
+            : null;
+
+        setLoginAttemptEntry(attemptKey, {
+          count: nextCount,
+          windowExpiresAt,
+          lockedUntil,
+        });
+
+        if (lockedUntil) {
+          console.warn(
+            `[Auth Login Lockout] key=${attemptKey.slice(0, 12)} locked_until=${new Date(
+              lockedUntil
+            ).toISOString()}`
+          );
+          return sendLockoutResponse(res, lockedUntil, failNow);
+        }
+
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      console.error(
+        `[Auth Login Upstream Error] key=${attemptKey.slice(0, 12)} status=${
+          error.status || 'unknown'
+        } code=${error.code || 'unknown'}`
+      );
+      return res.status(503).json({
+        error: 'Authentication service is temporarily unavailable. Please try again.',
+      });
+    }
+
+    if (!data?.session?.access_token || !data?.session?.refresh_token) {
+      console.error(`[Auth Login Error] key=${attemptKey.slice(0, 12)} missing session payload`);
+      return res.status(503).json({
+        error: 'Authentication service returned an incomplete session. Please try again.',
+      });
+    }
+
+    loginAttempts.delete(attemptKey);
+
+    return res.json({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+      expires_in: data.session.expires_in,
+      user: data.user
+        ? {
+            id: data.user.id,
+            email: data.user.email,
+          }
+        : null,
+    });
+  } catch (err) {
+    console.error(
+      `[Auth Login Exception] key=${attemptKey.slice(0, 12)} name=${err?.name || 'Error'}`
+    );
+    return res.status(503).json({
+      error: 'Authentication service is temporarily unavailable. Please try again.',
+    });
+  }
+});
+
 // ─── DEVICE-BOUND GUEST & EVENT CODE REGISTRATION ───────────────────────────
 app.post('/api/session/register', sessionLimiter, async (req, res) => {
   try {
@@ -830,15 +1071,15 @@ app.post('/api/admin/override-access', mutationLimiter, resolveCallerMiddleware,
     const current = existingGuest
       ? { ...existingGuest }
       : {
-          id: `guest_${device_fingerprint.slice(0, 12)}`,
-          device_fingerprint,
-          display_name: display_name || 'VIP Guest',
-          access_tier: 'guest_restricted',
-          role: 'guest',
-          event_code: null,
-          is_guest: true,
-          created_at: new Date().toISOString(),
-        };
+        id: `guest_${device_fingerprint.slice(0, 12)}`,
+        device_fingerprint,
+        display_name: display_name || 'VIP Guest',
+        access_tier: 'guest_restricted',
+        role: 'guest',
+        event_code: null,
+        is_guest: true,
+        created_at: new Date().toISOString(),
+      };
 
     if (access_tier) {
       current.access_tier = access_tier;

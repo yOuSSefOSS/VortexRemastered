@@ -13,6 +13,8 @@ import {
 import { useApp } from '../context/AppContext';
 import { supabase } from '../services/supabaseClient';
 
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:5000').replace(/\/+$/, '');
+
 export default function Login() {
     const navigate = useNavigate();
     const {
@@ -131,9 +133,38 @@ export default function Login() {
                     });
                 }
             } else {
-                const { error } = await supabase.auth.signInWithPassword({
-                    email,
-                    password,
+                let response;
+                try {
+                    response = await fetch(`${API_BASE}/api/auth/login`, {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({ email, password }),
+                    });
+                } catch {
+                    throw new Error(
+                        'Unable to reach the authentication server. Please try again shortly.'
+                    );
+                }
+
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) {
+                    throw new Error(
+                        payload?.error ||
+                            (response.status === 429
+                                ? 'Too many attempts. Please try again later.'
+                                : 'Authentication failed.')
+                    );
+                }
+
+                if (!payload?.access_token || !payload?.refresh_token) {
+                    throw new Error('Authentication server returned an invalid session.');
+                }
+
+                const { error } = await supabase.auth.setSession({
+                    access_token: payload.access_token,
+                    refresh_token: payload.refresh_token,
                 });
                 if (error) throw error;
                 setStatus({
