@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
     Shield,
     Users,
@@ -11,6 +11,10 @@ import {
     Plus,
     Calendar,
     Award,
+    Search,
+    X,
+    Copy,
+    Check,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
@@ -36,6 +40,9 @@ export default function Admin() {
     const [registeredProfiles, setRegisteredProfiles] = useState([]);
     const [profileDrafts, setProfileDrafts] = useState({});
     const [savingProfileId, setSavingProfileId] = useState(null);
+    const [profileSearch, setProfileSearch] = useState('');
+    const [copiedProfileId, setCopiedProfileId] = useState(null);
+    const copyResetTimerRef = useRef(null);
     const [events, setEvents] = useState([]);
     const [loading, setLoading] = useState(false);
     const [statusBanner, setStatusBanner] = useState(null);
@@ -142,6 +149,39 @@ export default function Admin() {
             statusBannerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
         }
     }, [statusBanner]);
+
+    useEffect(() => {
+        return () => {
+            if (copyResetTimerRef.current) {
+                clearTimeout(copyResetTimerRef.current);
+            }
+        };
+    }, []);
+
+    const normalizedProfileSearch = profileSearch.trim().toLowerCase();
+    const filteredProfiles = useMemo(() => {
+        if (!normalizedProfileSearch) return registeredProfiles;
+        return registeredProfiles.filter((p) =>
+            String(p.id || '')
+                .toLowerCase()
+                .includes(normalizedProfileSearch)
+        );
+    }, [registeredProfiles, normalizedProfileSearch]);
+
+    const handleCopyProfileId = useCallback(async (id) => {
+        try {
+            await navigator.clipboard.writeText(String(id));
+            setCopiedProfileId(id);
+            if (copyResetTimerRef.current) {
+                clearTimeout(copyResetTimerRef.current);
+            }
+            copyResetTimerRef.current = setTimeout(() => {
+                setCopiedProfileId((curr) => (curr === id ? null : curr));
+            }, 1500);
+        } catch {
+            // Fail silently if clipboard API is unavailable or denied
+        }
+    }, []);
 
     const handleInstantOverride = async (targetFp, newTier, newRole = 'student') => {
         const existingDevice = sessions.find((s) => s.deviceFingerprint === targetFp);
@@ -599,12 +639,65 @@ export default function Admin() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
                         <div>
                             <h2 style={{ fontSize: '1.125rem', fontWeight: 600, margin: 0 }}>
-                                Registered users ({registeredProfiles.length})
+                                Registered users (
+                                {normalizedProfileSearch
+                                    ? `${filteredProfiles.length} of ${registeredProfiles.length}`
+                                    : registeredProfiles.length}
+                                )
                             </h2>
                             <p style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', margin: '2px 0 0 0' }}>
                                 Manage Supabase account access tiers and platform roles; changes push live via Realtime
                             </p>
                         </div>
+
+                        {registeredProfiles.length > 0 && (
+                            <div style={{ position: 'relative', minWidth: '240px', maxWidth: '340px', flex: '1 1 240px' }}>
+                                <Search
+                                    size={14}
+                                    style={{
+                                        position: 'absolute',
+                                        left: '10px',
+                                        top: '50%',
+                                        transform: 'translateY(-50%)',
+                                        color: 'var(--text-secondary)',
+                                        pointerEvents: 'none',
+                                    }}
+                                />
+                                <input
+                                    type="text"
+                                    className="vg-input"
+                                    aria-label="Search registered users by user ID"
+                                    placeholder="Search by user ID (UUID)..."
+                                    value={profileSearch}
+                                    onChange={(e) => setProfileSearch(e.target.value)}
+                                    style={{
+                                        width: '100%',
+                                        fontSize: '0.75rem',
+                                        paddingLeft: '32px',
+                                        paddingRight: profileSearch ? '32px' : '10px',
+                                        fontFamily: 'var(--font-mono)',
+                                    }}
+                                />
+                                {profileSearch && (
+                                    <button
+                                        type="button"
+                                        aria-label="Clear user ID search"
+                                        onClick={() => setProfileSearch('')}
+                                        className="vg-btn vg-btn-ghost vg-btn-sm"
+                                        style={{
+                                            position: 'absolute',
+                                            right: '4px',
+                                            top: '50%',
+                                            transform: 'translateY(-50%)',
+                                            padding: '4px',
+                                            minHeight: 'auto',
+                                        }}
+                                    >
+                                        <X size={13} />
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </div>
 
                     {registeredProfiles.length === 0 ? (
@@ -632,7 +725,22 @@ export default function Admin() {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {registeredProfiles.map((profile) => {
+                                    {filteredProfiles.length === 0 ? (
+                                        <tr>
+                                            <td
+                                                colSpan={6}
+                                                style={{
+                                                    padding: '16px 12px',
+                                                    textAlign: 'center',
+                                                    color: 'var(--text-secondary)',
+                                                    fontSize: '0.8125rem',
+                                                }}
+                                            >
+                                                No users match
+                                            </td>
+                                        </tr>
+                                    ) : (
+                                    filteredProfiles.map((profile) => {
                                         const isSelf = Boolean(session?.id && profile.id === session.id);
                                         const currentTier = profile.access_tier || 'guest_restricted';
                                         const currentRole = profile.role || 'student';
@@ -683,16 +791,32 @@ export default function Admin() {
                                                     )}
                                                 </td>
                                                 <td style={{ padding: '12px' }}>
-                                                    <code
-                                                        title={profile.id}
-                                                        style={{
-                                                            fontFamily: 'var(--font-mono)',
-                                                            fontSize: '0.75rem',
-                                                            color: 'var(--text-secondary)',
-                                                        }}
-                                                    >
-                                                        {String(profile.id).slice(0, 8)}...
-                                                    </code>
+                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                        <code
+                                                            title={profile.id}
+                                                            style={{
+                                                                fontFamily: 'var(--font-mono)',
+                                                                fontSize: '0.75rem',
+                                                                color: 'var(--text-secondary)',
+                                                            }}
+                                                        >
+                                                            {String(profile.id).slice(0, 8)}...
+                                                        </code>
+                                                        <button
+                                                            type="button"
+                                                            aria-label={`Copy user ID for ${profile.display_name || profile.id}`}
+                                                            title={copiedProfileId === profile.id ? 'Copied!' : `Copy full ID: ${profile.id}`}
+                                                            onClick={() => handleCopyProfileId(profile.id)}
+                                                            className="vg-btn vg-btn-ghost vg-btn-sm"
+                                                            style={{ padding: '3px', minHeight: 'auto' }}
+                                                        >
+                                                            {copiedProfileId === profile.id ? (
+                                                                <Check size={12} style={{ color: 'var(--status-success)' }} />
+                                                            ) : (
+                                                                <Copy size={12} />
+                                                            )}
+                                                        </button>
+                                                    </div>
                                                 </td>
                                                 <td style={{ padding: '12px' }}>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
@@ -789,7 +913,8 @@ export default function Admin() {
                                                 </td>
                                             </tr>
                                         );
-                                    })}
+                                    })
+                                    )}
                                 </tbody>
                             </table>
                         </div>
