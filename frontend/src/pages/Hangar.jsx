@@ -91,14 +91,14 @@ function HangarModel({ model }) {
     const part = F16_PARTS.find((p) => p.id === id);
     setState((s) => ({ ...s, tapped: part ? `${part.shortLabel}. ${part.kidExplanation}` : null }));
   };
-  // Only one thing happens at a time, so the picture always matches the sentence.
+  // Only one button is active at a time. Tapping a part keeps it, so parts can be named in any step or while apart.
   const press = (key, value) =>
     setState((s) => ({ ...NOTHING, [key]: s[key] === value ? NOTHING[key] : value }));
 
-  // A panel move shows for a few seconds, then the airplane levels out.
+  // A panel move shows for a few seconds, then the airplane levels out. A part name tapped meanwhile stays.
   useEffect(() => {
     if (!state.move) return undefined;
-    const t = setTimeout(() => setState(NOTHING), 7000);
+    const t = setTimeout(() => setState((s) => ({ ...s, move: null })), 7000);
     return () => clearTimeout(t);
   }, [state.move]);
 
