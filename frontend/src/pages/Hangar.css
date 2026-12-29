@@ -70,8 +70,9 @@
 .hg-study { display: inline-block; padding: 12px 0 0; font-size: 0.9375rem; font-weight: 600; color: var(--accent-primary); }
 .hg a:focus-visible, .hg button:focus-visible { outline: 3px solid var(--accent-gold); outline-offset: 2px; }
 
-@media (max-width: 767px) {
-  .hg { grid-template: 'stage' minmax(0, 1fr) 'panel' auto 'picker' auto / minmax(0, 1fr); }
+/* Phones, upright or on their side: the picker becomes a strip that scrolls sideways. */
+@media (max-width: 767px), (max-height: 560px) {
+  .hg { min-height: 520px; grid-template: 'stage' minmax(0, 1fr) 'panel' auto 'picker' auto / minmax(0, 1fr); }
   .hg-picker { display: flex; gap: 14px; overflow: auto hidden; padding: 8px 12px 10px; border-right: 0; border-top: 1px solid var(--border-subtle); }
   .hg-group + .hg-group { margin-top: 0; }
   .hg-group h2 { font-size: 0.8125rem; padding: 0 4px 4px; }
@@ -87,6 +88,15 @@
   .hg-steps { flex: 1 0 100%; gap: 6px; }
   .hg-steps button { flex: 1 1 0; padding: 0 2px; }
   .hg-actions .hg-pair { margin-left: 0; }
+}
+/* On its side there is no height to spare, so the model and the buttons sit next to each other. */
+@media (max-height: 560px) and (min-width: 560px) {
+  .hg { min-height: 0; grid-template: 'stage panel' minmax(0, 1fr) 'picker picker' auto / minmax(0, 1fr) 320px; }
+  .hg-stage header p { display: none; }
+  .hg-panel { overflow-y: auto; border-top: 0; border-left: 1px solid var(--border-subtle); }
+  .hg-group h2 { display: none; }
+  .hg-group a { min-height: 60px; }
+  .hg-picker { padding: 4px 12px; }
 }
 @media (max-width: 379px) {
   .hg-actions button { font-size: 0.8125rem; }

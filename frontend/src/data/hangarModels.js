@@ -67,10 +67,10 @@ export const HANGAR_ENGINES = [
     unlockedBy: 5,
     size: 1.5,
     center: [0.1, 0, 0],
-    halfHeight: 0.42,
-    apartZoom: 1.25,
+    halfHeight: 0.82,
+    apartZoom: 1.1,
     // One cylinder does all four steps in turn, so each step plays one quarter of the `run` clip.
-    cylinder: { x: 0.165, head: 0.262, crown: 0.034, radius: 0.063 },
+    cylinder: { x: 0.165, head: 0.262, crown: 0.034, radius: 0.063, view: 0.93 },
     stepWindow: { bang: 0, blow: 0.25, suck: 0.5, squeeze: 0.75 },
     steps: {
       suck: 'The piston slides back and pulls air and fuel into the cylinder.',

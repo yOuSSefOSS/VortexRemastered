@@ -10,6 +10,7 @@ import {
     Moon,
     Sparkles,
     Cpu,
+    CircleUser,
     Menu,
     X,
 } from 'lucide-react';
@@ -83,7 +84,7 @@ export default function AppShell({ children }) {
                     </Link>
 
                     {/* Pill Navigation Links with Hover Preload */}
-                    <nav className="hidden md:flex" style={{ alignItems: 'center', gap: '6px' }}>
+                    <nav className="hidden xl:flex" style={{ alignItems: 'center', gap: '6px' }}>
                         {NAV_ITEMS.map((item) => {
                             const Icon = item.icon;
                             const isActive = item.exact
@@ -142,7 +143,7 @@ export default function AppShell({ children }) {
                     <Link
                         to="/login"
                         title={`Hardware Fingerprint: ${deviceFingerprint}`}
-                        className="max-lg:hidden! vg-nav-pill"
+                        className="max-xl:hidden! vg-nav-pill"
                         style={{
                             background: 'var(--bg-subtle)',
                             border: '1px solid var(--border-subtle)',
@@ -162,6 +163,16 @@ export default function AppShell({ children }) {
                         >
                             · {capabilities.label}
                         </span>
+                    </Link>
+
+                    {/* Same destination as the pill, small enough for phones and tablets */}
+                    <Link
+                        to="/login"
+                        aria-label={`Account: ${session.display_name}`}
+                        className="xl:hidden! vg-btn vg-btn-secondary vg-btn-sm"
+                        style={{ padding: '0 10px' }}
+                    >
+                        <CircleUser size={17} />
                     </Link>
 
                     {/* Theme Polarity Switcher (Dark <-> Light) */}
@@ -192,7 +203,7 @@ export default function AppShell({ children }) {
                     <button
                         type="button"
                         onClick={() => setMobileOpen((v) => !v)}
-                        className="md:hidden! vg-btn vg-btn-secondary vg-btn-sm"
+                        className="xl:hidden! vg-btn vg-btn-secondary vg-btn-sm"
                         style={{ padding: '0 10px' }}
                         aria-label="Toggle navigation menu"
                     >

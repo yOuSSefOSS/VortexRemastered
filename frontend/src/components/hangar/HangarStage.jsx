@@ -225,20 +225,23 @@ function CameraRig({ model, step, apart, move, calm }) {
     const { camera, controls } = get();
     const scale = UNIT / model.size;
     const half = Math.tan((FOV * Math.PI) / 360);
-    let distance = Math.max((UNIT * 0.54) / (half * (size.width / size.height)), (model.halfHeight * scale * 1.25) / half);
+    // Far enough back to fit the width and the height. `room` leaves extra height, for example for a tilting airplane.
+    const fit = (across, up, room = 1.25) =>
+      Math.max((across * 0.54 * scale) / (half * (size.width / size.height)), (up * scale * room) / half);
+    let distance = fit(model.size, model.halfHeight);
     const target = new THREE.Vector3();
     let from = new THREE.Vector3(1, 0.42, 0.95);
     if (isEngine(model)) from = new THREE.Vector3(0.42, 0.42, 1);
     if (move) {
       from = new THREE.Vector3(-1, 0.45, 0.55);
-      distance *= 1.35;
+      distance = Math.max(distance * 1.35, fit(model.size, model.halfHeight, 2.9));
     } else if (apart) {
       distance *= model.apartZoom;
       if (model.apartShift) target.fromArray(model.apartShift).multiplyScalar(scale);
     } else if (step && model.cylinder) {
       target.set(model.cylinder.x - model.center[0], 0, 0.15).multiplyScalar(scale);
       from = new THREE.Vector3(0.2, 1, 0.75);
-      distance *= 0.62;
+      distance = fit(model.cylinder.view, model.cylinder.view * 0.35);
     }
     const position = from.setLength(distance).add(target);
     controls.minDistance = distance * 0.35;
