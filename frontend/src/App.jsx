@@ -11,15 +11,19 @@ import { preloadF16Assets } from './components/three/F16FalconAssembly';
 import { preloadTurbofanAssets } from './components/three/TurbofanExplorer3D';
 import InitialPreloader from './components/brand/InitialPreloader';
 
+const loadHangar = () => import('./pages/Hangar');
 const loadExplorer = () => import('./pages/Explorer');
 const loadCockpitLab = () => import('./pages/CockpitLab');
 
+const Hangar = lazy(loadHangar);
 const Explorer = lazy(loadExplorer);
 const CockpitLab = lazy(loadCockpitLab);
 
 export function preloadRoute(path) {
     if (!path) return;
-    if (path.startsWith('/explore')) {
+    if (path.startsWith('/hangar')) {
+        loadHangar();
+    } else if (path.startsWith('/explore')) {
         loadExplorer();
         preloadF16Assets();
         preloadTurbofanAssets();
@@ -61,7 +65,7 @@ function RouteLoadingFallback() {
 
 export default function App() {
     const handlePreloadRoutes = useCallback(async () => {
-        await Promise.allSettled([loadExplorer(), loadCockpitLab()]);
+        await Promise.allSettled([loadHangar(), loadExplorer(), loadCockpitLab()]);
     }, []);
 
     return (
@@ -72,6 +76,8 @@ export default function App() {
                     <Suspense fallback={<RouteLoadingFallback />}>
                         <Routes>
                             <Route path="/" element={<LandingPage />} />
+                            <Route path="/hangar" element={<Hangar />} />
+                            <Route path="/hangar/:modelId" element={<Hangar />} />
                             <Route path="/explore" element={<Explorer />} />
                             <Route path="/explore/:subsystemId" element={<Explorer />} />
                             <Route path="/lab" element={<CockpitLab />} />
