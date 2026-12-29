@@ -19,7 +19,7 @@ import { preloadRoute } from '../App';
 
 const NAV_ITEMS = [
     { to: '/', label: 'Home', icon: Home, exact: true },
-    { to: '/explore', label: '3D Aircraft Hangar', icon: Compass },
+    { to: '/hangar', label: 'Hangar', icon: Compass },
     { to: '/lab', label: 'Wind Tunnel & Lab', icon: Sliders },
     { to: '/events', label: 'Workshops', icon: Users },
     { to: '/admin', label: 'Host Console', icon: ShieldCheck },
@@ -142,7 +142,7 @@ export default function AppShell({ children }) {
                     <Link
                         to="/login"
                         title={`Hardware Fingerprint: ${deviceFingerprint}`}
-                        className="hidden lg:flex vg-nav-pill"
+                        className="max-lg:hidden! vg-nav-pill"
                         style={{
                             background: 'var(--bg-subtle)',
                             border: '1px solid var(--border-subtle)',
@@ -192,7 +192,7 @@ export default function AppShell({ children }) {
                     <button
                         type="button"
                         onClick={() => setMobileOpen((v) => !v)}
-                        className="flex md:hidden vg-btn vg-btn-secondary vg-btn-sm"
+                        className="md:hidden! vg-btn vg-btn-secondary vg-btn-sm"
                         style={{ padding: '0 10px' }}
                         aria-label="Toggle navigation menu"
                     >
